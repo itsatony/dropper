@@ -1,0 +1,17 @@
+# systemd USER unit: ~/.config/systemd/user/dropper-agent.service
+# Enable with:  systemctl --user enable --now dropper-agent
+# (needs `loginctl enable-linger <user>` so it runs without a login session)
+[Unit]
+Description=dropper agent (pulls uploads from the relay)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/dropper agent --config %h/.config/dropper/agent.yaml
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

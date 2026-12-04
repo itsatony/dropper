@@ -1,0 +1,18 @@
+# agent.example.yaml - configuration of `dropper agent` (runs as the normal user on each
+# target machine). Install at ~/.config/dropper/agent.yaml.
+
+agent:
+  relay_url: "https://drop.example.com"
+  agent_name: "babylon"                          # must match an entry in the relay's agents list
+  token_file: "~/.config/dropper/agent.token"    # bearer token, one line, mode 0600
+  identity_file: "~/.config/dropper/agent.key"   # age identity, MUST be mode 0600
+  # Only these two root keys exist. Defaults shown; override a path if you must.
+  # A root must be a real directory (not a symlink) owned by the agent user.
+  allowed_roots:
+    code: "~/code/uploads"
+    tmp: "/tmp/uploads"
+  # manifest_path: "~/.local/state/dropper/manifest.jsonl"   # default shown
+  logging:
+    level: "info"
+    format: "json"
+    output: "stdout"

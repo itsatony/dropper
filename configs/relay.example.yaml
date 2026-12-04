@@ -1,0 +1,46 @@
+# relay.example.yaml - configuration of `dropper relay` (runs on the public edge host).
+# Copy to /etc/dropper/relay.yaml. Secrets come from files (mode 0600) or the environment,
+# never from this file. Env overrides use the DROPPER_RELAY_ prefix (see README).
+
+relay:
+  listen_port: 8080                       # DROPPER_RELAY_LISTEN_PORT; bind behind a TLS reverse proxy
+  public_url: "https://drop.example.com"  # DROPPER_RELAY_PUBLIC_URL; used to build share links
+  state_dir: "/var/lib/dropper"           # DROPPER_RELAY_STATE_DIR; sqlite db + spool + audit live here
+  # spool_dir: "/var/lib/dropper/spool"   # default <state_dir>/spool (created 0700)
+  # audit_log_path: "/var/lib/dropper/audit.jsonl"   # default <state_dir>/audit.jsonl
+  max_upload_bytes: 2147483648            # per file (2 GiB); also the ceiling for share links
+  max_batch_bytes: 17179869184            # per owner upload request (16 GiB)
+  delete_window: "24h"                    # how long the owner can delete a batch he uploaded
+  spool_ttl: "168h"                       # undelivered files are purged after this (7 d)
+  rate_limit_share: 30                    # share-page requests per minute per IP
+
+  # Cookie signing key: >= 32 random bytes. Prefer a 0600 file.
+  session_key_file: "/run/secrets/dropper_session_key"   # or DROPPER_RELAY_SESSION_KEY
+  cookie_secure: true                     # keep true; false only for plain-http local development
+
+  # Public age recipient for TEXT drops. Its private identity lives only in the owner's
+  # vault (never on the relay, never on an agent).
+  text_recipient: "age1..."               # DROPPER_RELAY_TEXT_RECIPIENT
+
+  # Owner login: in-app OIDC authorization code + PKCE (Keycloak).
+  oidc:
+    issuer_url: "https://sso.example.com/realms/example"
+    client_id: "dropper"
+    client_secret_file: "/run/secrets/dropper_oidc_secret"   # or DROPPER_RELAY_OIDC_CLIENT_SECRET
+    redirect_url: "https://drop.example.com/oidc/callback"
+    owner_email: "owner@example.com"      # the ONLY admitted identity (email must be verified)
+    required_realm_role: "dropper-owner"  # must be in the access token's realm_access.roles
+
+  # One entry per target machine. token_sha256 = lowercase hex sha256 of the agent's bearer
+  # token; recipient = the agent's PUBLIC age recipient (printed by install-agent.sh).
+  agents:
+    - name: babylon
+      label: "Babylon (workstation)"
+      token_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      recipient: "age1..."
+
+  logging:
+    level: "info"                         # debug, info, warn, error
+    format: "json"                        # json or console
+    output: "stdout"
+    no_log_paths: ["/healthz", "/version", "/metrics"]

@@ -1,5 +1,5 @@
 services:
-  dropper:
+  dropper-relay:
     image: vaudience/dropper:latest
     build:
       context: .
@@ -7,18 +7,17 @@ services:
         GIT_COMMIT: ${GIT_COMMIT:-unknown}
         GIT_TAG: ${GIT_TAG:-unknown}
         BUILD_TIME: ${BUILD_TIME:-unknown}
-    container_name: dropper
+    container_name: dropper-relay
     ports:
-      - "${DROPPER_PORT:-8080}:8080"
+      # bind to loopback; a TLS reverse proxy fronts it
+      - "127.0.0.1:${DROPPER_PORT:-3010}:8080"
     volumes:
-      - ./configs/dropper.yaml:/etc/dropper/dropper.yaml:ro
-      - ${DROPPER_DATA_DIR:-./data}:/data
-      - dropper-audit:/var/log
-    environment:
-      - DROPPER_SECRET=${DROPPER_SECRET:?Set DROPPER_SECRET environment variable}
-    command: ["--config", "/etc/dropper/dropper.yaml"]
+      - ./configs/relay.yaml:/etc/dropper/relay.yaml:ro
+      - ./secrets:/run/secrets:ro            # session key + OIDC client secret (0600 files)
+      - dropper-state:/var/lib/dropper
+    command: ["--config", "/etc/dropper/relay.yaml"]
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -26,4 +25,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  dropper-audit:
+  dropper-state:

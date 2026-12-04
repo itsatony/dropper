@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2026-12-05
+
+Breaking release: dropper is now an owner upload relay plus pull agents. The single
+drop-zone server, the pre-shared-secret login and the browse/rename UI are gone.
+
+### Added
+- `dropper relay`: owner UI (target machine, root `~/code/uploads` or `/tmp/uploads`, multi-file drag/drop/paste upload), each upload batch in its own `YYYYMMDD-HHMMSS-<4 base32>` subdir, recent batches with Delete inside `delete_window`
+- `dropper agent`: systemd-user pull agent (long-poll with backoff); writes with temp file + fsync + sha256 verify + no-overwrite rename, never follows symlinks (dirfd + O_NOFOLLOW), local manifest of everything it wrote
+- `dropper open <file.age>`: decrypts a text drop with the identity read from STDIN (raw key or vsec `export VAR='...'` line, parsed not guessed); plaintext only to stdout
+- `dropper keygen <file>`: creates a 0600 age identity and prints only the public recipient
+- Owner login via in-app OIDC (authorization code + PKCE, go-oidc): verified owner email + realm role (default `dropper-owner`) in the access token; HMAC-signed 12 h session cookie
+- Share links `/s/{token}`: `files` links (predefined subdir, max file size/count/total, expiry default 7 d, max 30 d) and `text` links (max length, max submissions, one-shot by default); counters enforced atomically before accepting; per-IP rate limit; 410 when expired/revoked/exhausted; only sha256(token) stored
+- Text drops encrypted to a separate `text_recipient` whose identity never touches the relay or the agents; plaintext is never logged, stored or audited (length and link id only)
+- Spool: files stream through age (filippo.io/age) to the target agent's X25519 recipient (0700 spool, sha256 of the plaintext computed while streaming, deleted on ack, purged after `spool_ttl` with an audit line)
+- SQLite state (modernc.org/sqlite, pure Go): agents, batches, files, command queue, links
+- Agent API `/agent/v1/{work,blob/{id},ack/{id},heartbeat}` with per-agent bearer tokens (sha256 in config, constant-time compare)
+- Metrics: spool bytes, oldest spool age, agent last-seen, deliveries, link uses
+- `dropper.names.go`: reject-never-rewrite filename rule (unicode and spaces kept byte for byte)
+- `configs/relay.example.yaml`, `configs/agent.example.yaml`, `deploy/dropper-agent.service`, `deploy/install-agent.sh`, relay Dockerfile (non-root, state volume)
+- ADR-007 (relay and pull agents), ADR-008 (spool encryption, no renaming), ADR-009 (in-app OIDC, signed cookies)
+
+### Changed
+- Configuration moved from `dropper:` to `relay:` / `agent:` sections; secrets only via files or environment
+- Request logs carry the route pattern instead of the raw path (share tokens never reach logs)
+- `.golangci.yml` migrated to golangci-lint v2 format
+- Dependencies pinned to versions that build with Go 1.25
+
+### Removed
+- Pre-shared-secret login, in-memory sessions, directory browsing, rename-on-collision sanitiser, bookmarks, previews, mkdir, extension filter, readonly mode, `scripts/setup.sh`, `scripts/smoke_test.sh`
+
 ## [0.11.0] - 2026-04-06
 
 ### Added
