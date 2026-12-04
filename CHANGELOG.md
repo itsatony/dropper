@@ -33,6 +33,14 @@ drop-zone server, the pre-shared-secret login and the browse/rename UI are gone.
 - `/metrics` moved to a separate `metrics_listen` listener (default 127.0.0.1:9310); not served publicly
 - Names starting with the reserved temp prefix are refused everywhere; agent delete removes only manifest-recorded files and temp names, any other entry (prefixed or not) is `foreign_content`
 
+- Request abuse limits: abort after 20 refused parts, `max_parts_per_request`, name clipping in results/audit/logs, capped result echo
+- `listen_addr` (default 127.0.0.1); `max_spool_bytes` + free-space floor (507); upload idle deadline and per-request read deadlines; link ceilings (1000 files, 100 GiB)
+- `owner_sub` pinned (required); `__Host-` session cookie; login/callback/agent-failure rate limits; no `/static/` listing; rate-limiter sweep
+- Agent: https-only relay URL, `max_file_bytes`/`max_batch_bytes`, known batches always use the manifest root
+- Names: Unicode Cf and U+2028/2029 refused; text drop names use 8 base32 characters
+- SIGHUP reopens the audit log; startup orphan-spool sweep; periodic session pruning; ack status whitelist
+- `install-agent.sh` validates inputs, writes config with printf, creates the identity before the token; unit sandboxed with `ProtectSystem=strict`
+
 ### Changed
 - Configuration moved from `dropper:` to `relay:` / `agent:` sections; secrets only via files or environment
 - Request logs carry the route pattern instead of the raw path (share tokens never reach logs)

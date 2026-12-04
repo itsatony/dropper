@@ -35,6 +35,9 @@ VOLUME ["/var/lib/dropper"]
 EXPOSE 8080
 USER 10001:10001
 
+# The container listens on all interfaces; compose publishes the port on the host loopback only.
+ENV DROPPER_RELAY_LISTEN_ADDR=0.0.0.0
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1
 

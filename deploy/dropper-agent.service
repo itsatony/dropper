@@ -12,6 +12,12 @@ ExecStart=%h/.local/bin/dropper agent --config %h/.config/dropper/agent.yaml
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
+# Sandbox: the filesystem is read-only except the two upload roots' parents and the state dir.
+# (/tmp must be writable so /tmp/uploads can be created. Create the roots once if your
+# systemd user manager cannot set up the mount namespace for a missing path.)
+ProtectSystem=strict
+ReadWritePaths=-%h/code /tmp %h/.local/state/dropper
+PrivateTmp=no
 
 [Install]
 WantedBy=default.target

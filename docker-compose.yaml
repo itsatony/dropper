@@ -15,6 +15,9 @@ services:
       - ./configs/relay.yaml:/etc/dropper/relay.yaml:ro
       - ./secrets:/run/secrets:ro            # session key + OIDC client secret (0600 files)
       - dropper-state:/var/lib/dropper
+    environment:
+      # the in-container listener must be reachable from the docker bridge
+      - DROPPER_RELAY_LISTEN_ADDR=0.0.0.0
     command: ["--config", "/etc/dropper/relay.yaml"]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]

@@ -3,11 +3,14 @@
 # never from this file. Env overrides use the DROPPER_RELAY_ prefix (see README).
 
 relay:
+  listen_addr: "127.0.0.1"                # DROPPER_RELAY_LISTEN_ADDR; the container image sets 0.0.0.0 explicitly
   listen_port: 8080                       # DROPPER_RELAY_LISTEN_PORT; bind behind a TLS reverse proxy
   public_url: "https://drop.example.com"  # DROPPER_RELAY_PUBLIC_URL; used to build share links
   state_dir: "/var/lib/dropper"           # DROPPER_RELAY_STATE_DIR; sqlite db + spool + audit live here
   # spool_dir: "/var/lib/dropper/spool"   # default <state_dir>/spool (created 0700)
   # audit_log_path: "/var/lib/dropper/audit.jsonl"   # default <state_dir>/audit.jsonl
+  max_spool_bytes: 53687091200            # refuse uploads (507) when the spool holds this much (50 GiB)
+  max_parts_per_request: 200              # multipart parts per owner upload request
   max_upload_bytes: 2147483648            # per file (2 GiB); also the ceiling for share links
   max_batch_bytes: 17179869184            # per owner upload request (16 GiB)
   delete_window: "24h"                    # how long the owner can delete a batch he uploaded
@@ -18,7 +21,10 @@ relay:
   session_key_file: "/run/secrets/dropper_session_key"   # or DROPPER_RELAY_SESSION_KEY
   # Only a socket peer inside these CIDRs may set the client IP via X-Real-IP (the proxy must
   # overwrite it, e.g. caddy {remote_host}). Anyone else is identified by the socket peer.
-  trusted_proxies: ["127.0.0.1/32", "::1/128"]
+  # Behind Docker the proxy reaches the container from the bridge network: add its CIDR
+  # (172.16.0.0/12 covers default bridges). Caddy must send  header_up X-Real-IP {remote_host}
+  # (and strip True-Client-IP).
+  trusted_proxies: ["127.0.0.1/32", "::1/128", "172.16.0.0/12"]
   # /metrics is NOT on the public listener; it is served here (empty disables).
   metrics_listen: "127.0.0.1:9310"
   cookie_secure: true                     # keep true; false only for plain-http local development
@@ -33,6 +39,7 @@ relay:
     client_id: "dropper"
     client_secret_file: "/run/secrets/dropper_oidc_secret"   # or DROPPER_RELAY_OIDC_CLIENT_SECRET
     redirect_url: "https://drop.example.com/oidc/callback"
+    owner_sub: "00000000-0000-0000-0000-000000000000"   # the owner's Keycloak subject; pinned, REQUIRED
     owner_email: "owner@example.com"      # the ONLY admitted identity (email must be verified)
     required_realm_role: "dropper-owner"  # must be in the access token's realm_access.roles
 

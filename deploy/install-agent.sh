@@ -35,27 +35,31 @@ done
 [ -n "$binary" ] || binary="$(dirname "$0")/../bin/dropper"
 [ -x "$binary" ] || die "binary not found or not executable: $binary"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
+# strict validation: these values are written into a config file
+[[ "$name" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "invalid --name (allowed: letters, digits, . _ -)"
+[[ "$relay" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] || die "invalid --relay (must be an https:// URL without special characters)"
 
 umask 077
 mkdir -p "$BIN_DIR" "$CONF_DIR" "$STATE_DIR" "$UNIT_DIR"
 chmod 700 "$CONF_DIR" "$STATE_DIR"
 
-# token: from stdin only
+# token: from stdin only (read before anything is written)
 if [ -t 0 ]; then die "pass the agent token on stdin (printf '%s' \"\$TOKEN\" | ...)"; fi
 token="$(head -c 4096 | tr -d '\r\n')"
 [ -n "$token" ] || die "empty token on stdin"
+
+install -m 0755 "$binary" "${BIN_DIR}/dropper"
+
+# age identity first: created 0600 if absent (never overwritten); only the PUBLIC recipient is printed
+recipient="$("${BIN_DIR}/dropper" keygen "$IDENTITY_FILE")"
+
 printf '%s\n' "$token" > "$TOKEN_FILE"
 chmod 600 "$TOKEN_FILE"
 unset token
 
-install -m 0755 "$binary" "${BIN_DIR}/dropper"
-
-# age identity: created 0600 if absent (never overwritten); only the PUBLIC recipient is printed
-recipient="$("${BIN_DIR}/dropper" keygen "$IDENTITY_FILE")"
-
 if [ ! -f "$CONF_FILE" ]; then
-  sed -e "s#https://drop.example.com#${relay}#" -e "s#agent_name: \"babylon\"#agent_name: \"${name}\"#" \
-    "${script_dir}/../configs/agent.example.yaml" > "$CONF_FILE"
+  # written with printf from validated values (no sed substitution of untrusted text)
+  printf 'agent:\n  relay_url: "%s"\n  agent_name: "%s"\n  token_file: "~/.config/dropper/agent.token"\n  identity_file: "~/.config/dropper/agent.key"\n  allowed_roots:\n    code: "~/code/uploads"\n    tmp: "/tmp/uploads"\n  logging:\n    level: "info"\n    format: "json"\n    output: "stdout"\n' "$relay" "$name" > "$CONF_FILE"
   chmod 600 "$CONF_FILE"
 fi
 

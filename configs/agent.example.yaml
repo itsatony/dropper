@@ -2,7 +2,7 @@
 # target machine). Install at ~/.config/dropper/agent.yaml.
 
 agent:
-  relay_url: "https://drop.example.com"
+  relay_url: "https://drop.example.com"         # https only (http allowed for loopback)
   agent_name: "babylon"                          # must match an entry in the relay's agents list
   token_file: "~/.config/dropper/agent.token"    # bearer token, one line, mode 0600
   identity_file: "~/.config/dropper/agent.key"   # age identity, MUST be mode 0600
@@ -11,6 +11,8 @@ agent:
   allowed_roots:
     code: "~/code/uploads"
     tmp: "/tmp/uploads"
+  max_file_bytes: 2147483648                     # refuse a delivery larger than this (2 GiB)
+  max_batch_bytes: 17179869184                   # refuse a batch larger than this in total (16 GiB)
   # manifest_path: "~/.local/state/dropper/manifest.jsonl"   # default shown
   logging:
     level: "info"
