@@ -37,9 +37,12 @@ var ErrAdmission = errors.New(ErrMsgForbidden)
 // access token is opaque or fails verification, the roles are read from the verified ID
 // token's realm_access claim (Keycloak "realm roles" mapper with "Add to ID token").
 // accessClaims may be nil.
-func AdmitOwner(id *tokenClaims, access *tokenClaims, ownerEmail, role string) error {
+func AdmitOwner(id *tokenClaims, access *tokenClaims, ownerSub, ownerEmail, role string) error {
 	if id == nil || id.Sub == "" {
 		return fmt.Errorf("%w: %s", ErrAdmission, ErrMsgOIDCIDToken)
+	}
+	if ownerSub == "" || subtle.ConstantTimeCompare([]byte(id.Sub), []byte(ownerSub)) != 1 {
+		return fmt.Errorf("%w: %s", ErrAdmission, ErrMsgOIDCSub)
 	}
 	if !id.EmailVerified || !strings.EqualFold(id.Email, ownerEmail) || ownerEmail == "" {
 		return fmt.Errorf("%w: %s", ErrAdmission, ErrMsgOIDCEmail)
@@ -79,16 +82,21 @@ func NewOIDCAuth(cfg OIDCConfig, client *http.Client) *OIDCAuth {
 
 func (a *OIDCAuth) init(ctx context.Context) error {
 	a.mu.Lock()
+	ready := a.provider != nil
+	a.mu.Unlock()
+	if ready {
+		return nil
+	}
+	// Discovery runs WITHOUT the lock so a slow issuer cannot stall every login.
+	p, err := oidc.NewProvider(oidc.ClientContext(ctx, a.client), a.cfg.IssuerURL)
+	if err != nil {
+		return fmt.Errorf("%s: %w", ErrMsgOIDCProvider, err)
+	}
+	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.provider != nil {
 		return nil
 	}
-	ctx = oidc.ClientContext(ctx, a.client)
-	p, err := oidc.NewProvider(ctx, a.cfg.IssuerURL)
-	if err != nil {
-		return fmt.Errorf("%s: %w", ErrMsgOIDCProvider, err)
-	}
-	a.provider = p
 	a.oauth = oauth2.Config{
 		ClientID:     a.cfg.ClientID,
 		ClientSecret: a.cfg.ClientSecret,
@@ -98,6 +106,7 @@ func (a *OIDCAuth) init(ctx context.Context) error {
 	}
 	a.idV = p.Verifier(&oidc.Config{ClientID: a.cfg.ClientID})
 	a.accessV = p.Verifier(&oidc.Config{SkipClientIDCheck: true})
+	a.provider = p
 	return nil
 }
 
@@ -155,7 +164,7 @@ func (a *OIDCAuth) Complete(ctx context.Context, flow *FlowData, gotState, code 
 			access = &ac
 		}
 	}
-	if err := AdmitOwner(&idc, access, a.cfg.OwnerEmail, a.cfg.RequiredRealmRole); err != nil {
+	if err := AdmitOwner(&idc, access, a.cfg.OwnerSub, a.cfg.OwnerEmail, a.cfg.RequiredRealmRole); err != nil {
 		return "", err
 	}
 	return idc.Email, nil

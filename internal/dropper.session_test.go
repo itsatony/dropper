@@ -2,6 +2,7 @@ package dropper
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func TestSessionRejectsTampering(t *testing.T) {
 	now := time.Now()
 	v, _ := MintSession(key, testOwner, "sid", now)
 	for name, bad := range map[string]string{
-		"empty": "", "no dot": "abc", "flipped sig": v[:len(v)-1] + "A", "flipped payload": "A" + v[1:],
+		"empty": "", "no dot": "abc", "flipped sig": flipAt(v, strings.Index(v, ".")+1), "flipped payload": flipAt(v, 0),
 		"extra part": v + ".x", "only dot": ".",
 	} {
 		_, err := ParseSession(key, bad, now)
@@ -58,4 +59,13 @@ func TestCookieAttributes(t *testing.T) {
 	assert.True(t, f.HttpOnly)
 	assert.Equal(t, RouteOIDCCallback, f.Path)
 	assert.Equal(t, 600, f.MaxAge)
+}
+
+// flipAt changes the character at i to a different base64url character.
+func flipAt(s string, i int) string {
+	c := byte('A')
+	if s[i] == 'A' {
+		c = 'B'
+	}
+	return s[:i] + string(c) + s[i+1:]
 }

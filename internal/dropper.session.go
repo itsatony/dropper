@@ -97,9 +97,18 @@ func ParseSession(key []byte, value string, now time.Time) (*SessionData, error)
 }
 
 // sessionCookie builds the Strict session cookie.
+// SessionCookieNameFor returns the session cookie name: __Host- prefixed when Secure
+// (the browser then guarantees Secure, Path=/ and no Domain).
+func SessionCookieNameFor(secure bool) string {
+	if secure {
+		return CookieHostPrefix + SessionCookieName
+	}
+	return SessionCookieName
+}
+
 func sessionCookie(value string, secure bool) *http.Cookie {
 	return &http.Cookie{ //nolint:gosec // Secure follows config (off only for local http dev)
-		Name: SessionCookieName, Value: value, Path: CookiePath, MaxAge: int(SessionMaxAge.Seconds()),
+		Name: SessionCookieNameFor(secure), Value: value, Path: CookiePath, MaxAge: int(SessionMaxAge.Seconds()),
 		HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode,
 	}
 }

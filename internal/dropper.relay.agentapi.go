@@ -49,6 +49,10 @@ func (rl *Relay) agentAuth(next http.Handler) http.Handler {
 
 func (rl *Relay) agentAuthFailed(w http.ResponseWriter, r *http.Request) {
 	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionAgentAuthFail, Error: ErrMsgAgentTokenInvalid})
+	if !rl.agentRL.Allow(clientIP(r)) {
+		RespondError(w, http.StatusTooManyRequests, ErrCodeTooManyReqs, ErrMsgRateLimited)
+		return
+	}
 	RespondError(w, http.StatusUnauthorized, ErrCodeUnauthorized, ErrMsgAgentTokenInvalid)
 }
 
@@ -148,6 +152,11 @@ func (rl *Relay) handleAgentBlob(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, f)
 }
 
+var validAckStatus = map[string]bool{
+	AckStatusOK: true, AckStatusExists: true, AckStatusForeignContent: true, AckStatusUnknownBatch: true,
+	AckStatusRejected: true, AckStatusError: true, AckStatusShaMismatch: true,
+}
+
 func (rl *Relay) handleAgentAck(w http.ResponseWriter, r *http.Request) {
 	agent := agentName(r)
 	r.Body = http.MaxBytesReader(w, r.Body, MaxAckBodyBytes)
@@ -162,6 +171,9 @@ func (rl *Relay) handleAgentAck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := ack.Status
+	if !validAckStatus[status] {
+		status = AckStatusError // never use a client-supplied string as a metric label
+	}
 	if it.Kind == CmdKindDeliver && status == AckStatusOK && !strings.EqualFold(ack.SHA256, it.SHA256) {
 		status = AckStatusShaMismatch
 	}

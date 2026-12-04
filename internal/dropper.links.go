@@ -80,8 +80,11 @@ func BuildLink(p LinkParams, now time.Time, creator string, maxUpload int64, kno
 		if p.MaxFiles <= 0 || p.MaxFiles > MaxLinkFilesCeiling {
 			return bad(FormFieldMaxCnt)
 		}
-		if p.MaxTotalBytes < 0 {
+		if p.MaxTotalBytes < 0 || p.MaxTotalBytes > MaxLinkTotalBytes {
 			return bad(FormFieldMaxTot)
+		}
+		if p.MaxTotalBytes == 0 { // "none" means files x size, never unbounded
+			p.MaxTotalBytes = min(int64(p.MaxFiles)*p.MaxFileBytes, MaxLinkTotalBytes)
 		}
 		l.MaxFileBytes, l.MaxFiles, l.MaxTotalBytes = p.MaxFileBytes, p.MaxFiles, p.MaxTotalBytes
 	case LinkKindText:

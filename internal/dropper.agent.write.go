@@ -28,11 +28,20 @@ type Writer struct {
 	manifest *Manifest
 	identity age.Identity
 	uid      int
+	maxFile  int64
+	maxBatch int64
 }
 
 // NewWriter builds a Writer for the agent configuration.
 func NewWriter(cfg *AgentConfig, m *Manifest) *Writer {
-	return &Writer{roots: cfg.AllowedRoots, manifest: m, identity: cfg.Identity(), uid: os.Getuid()}
+	w := &Writer{roots: cfg.AllowedRoots, manifest: m, identity: cfg.Identity(), uid: os.Getuid(), maxFile: cfg.MaxFileBytes, maxBatch: cfg.MaxBatchBytes}
+	if w.maxFile <= 0 {
+		w.maxFile = DefaultMaxUploadBytes
+	}
+	if w.maxBatch <= 0 {
+		w.maxBatch = DefaultMaxBatchBytes
+	}
+	return w
 }
 
 func (w *Writer) errAck(status string, err error) *AckResult {
@@ -103,7 +112,25 @@ func (w *Writer) Deliver(c WorkCommand, blob io.Reader) *AckResult {
 	if err := validateCommandNames(c); err != nil {
 		return w.errAck(AckStatusRejected, err)
 	}
-	rootFd, err := w.openRoot(c.Root)
+	// A batch the agent already knows lives where the MANIFEST says, never where the relay says.
+	rootKey := c.Root
+	known := w.manifest.Batch(c.BatchID)
+	if known != nil {
+		rootKey = known.Root
+	}
+	if c.Size > w.maxFile {
+		return w.errAck(AckStatusRejected, errors.New(ErrMsgAgentTooBig))
+	}
+	if known != nil {
+		var sum int64
+		for _, f := range known.Files {
+			sum += f.Size
+		}
+		if sum+c.Size > w.maxBatch {
+			return w.errAck(AckStatusRejected, errors.New(ErrMsgAgentTooBig))
+		}
+	}
+	rootFd, err := w.openRoot(rootKey)
 	if err != nil {
 		return w.errAck(AckStatusError, err)
 	}
@@ -118,7 +145,10 @@ func (w *Writer) Deliver(c WorkCommand, blob io.Reader) *AckResult {
 	}
 	defer func() { _ = unix.Close(subFd) }()
 
-	display := c.Root + "/" + c.Subdir + "/" + c.Name
+	display := rootKey + "/" + c.Subdir + "/" + c.Name
+	if known != nil {
+		display = known.Root + "/" + known.Subdir + "/" + c.Name
+	}
 	// Idempotent re-delivery: same name, recorded by this batch with the same hash.
 	if b := w.manifest.Batch(c.BatchID); b != nil {
 		if rec, ok := b.Files[c.Name]; ok && rec.SHA256 == strings.ToLower(c.SHA256) && regularFileExists(subFd, c.Name) {

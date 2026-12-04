@@ -36,6 +36,7 @@ func relayYAML(t *testing.T, dir string, mutate func(string) string) string {
     client_secret_file: %q
     redirect_url: "https://drop.example.test/oidc/callback"
     owner_email: "owner@example.com"
+    owner_sub: "sub-123"
   agents:
     - name: babylon
       label: "Babylon"

@@ -90,6 +90,10 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
 		return
 	}
+	if rl.spoolFull() {
+		rl.respondSpoolFull(w)
+		return
+	}
 	if !strings.HasPrefix(r.Header.Get(HeaderContentType), MultipartFormPrefix) {
 		RespondError(w, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgNotMultipart)
 		return
@@ -111,6 +115,7 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 	}
 	resp := &UploadResponse{Results: []UploadFileResult{}}
 	seen := map[string]bool{}
+	parts := 0
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -120,12 +125,17 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 			rl.respondIngestError(w, err, resp)
 			return
 		}
+		parts++
+		if parts > link.MaxFiles+MaxRefusedParts || resp.Refused > MaxRefusedParts {
+			rl.abortIngest(w, resp)
+			return
+		}
 		name, isFile, nerr := rawPartFilename(part.Header)
 		if !isFile || part.FormName() != FormFieldFiles {
 			_ = part.Close()
 			continue
 		}
-		res := UploadFileResult{Name: name}
+		res := UploadFileResult{Name: clipName(name)}
 		if nerr != nil {
 			res.Error = nerr.Error()
 		} else if verr := ValidateName(name); verr != nil {
@@ -189,7 +199,9 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 			continue
 		}
 		res.Size, res.SHA256 = sr.Size, sr.SHA256
-		resp.Results = append(resp.Results, res)
+		if len(resp.Results) < MaxResultsEcho {
+			resp.Results = append(resp.Results, res)
+		}
 		resp.Accepted++
 		UploadsTotal.Inc()
 		UploadBytesTotal.Add(float64(sr.Size))
@@ -252,6 +264,10 @@ func (rl *Relay) shareText(w http.ResponseWriter, r *http.Request, link *Link) {
 	agent, ok := rc.AgentByName(link.Target)
 	if !ok {
 		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+		return
+	}
+	if rl.spoolFull() {
+		rl.respondSpoolFull(w)
 		return
 	}
 	// A urlencoded body can be ~3x the text; bound it before parsing.

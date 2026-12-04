@@ -110,12 +110,12 @@ func newTestRelay(t *testing.T) *testEnv {
 	env.textID, err = age.GenerateX25519Identity()
 	require.NoError(t, err)
 	rc := RelayConfig{
-		ListenPort: 1, PublicURL: "https://drop.example.test", StateDir: env.stateDir,
+		ListenPort: 1, ListenAddr: "127.0.0.1", MaxSpoolBytes: 1 << 30, MaxPartsPerRequest: 200, PublicURL: "https://drop.example.test", StateDir: env.stateDir,
 		MaxUploadBytes: 8 << 20, MaxBatchBytes: 64 << 20, DeleteWindow: "24h", SpoolTTL: "168h",
 		RateLimitShare: 1000, SessionKey: testSessKey, CookieSecure: false,
 		TextRecipient: env.textID.Recipient().String(),
 		OIDC: OIDCConfig{IssuerURL: "http://127.0.0.1:1", ClientID: "dropper", ClientSecret: "s3cret",
-			RedirectURL: "http://127.0.0.1:1/oidc/callback", OwnerEmail: testOwner, RequiredRealmRole: testRole},
+			RedirectURL: "http://127.0.0.1:1/oidc/callback", OwnerEmail: testOwner, OwnerSub: "user-1", RequiredRealmRole: testRole},
 		Logging: LoggingConfig{Level: "debug", Format: "json", Output: "stdout"},
 	}
 	for _, name := range []string{testAgentA, testAgentB} {
@@ -358,4 +358,12 @@ func dirNames(t *testing.T, dir string) []string {
 		out = append(out, e.Name())
 	}
 	return out
+}
+
+// startMetrics serves the relay's metrics handler on a throwaway listener and returns its URL.
+func startMetrics(t *testing.T, e *testEnv) string {
+	t.Helper()
+	ms := httptest.NewServer(e.relay.metricsMux())
+	t.Cleanup(ms.Close)
+	return ms.URL
 }

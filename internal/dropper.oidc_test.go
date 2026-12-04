@@ -152,6 +152,16 @@ type loginResult struct {
 
 func runLogin(t *testing.T, claims stubClaims, tamper func(callback *url.URL, jar *cookiejar.Jar, relayURL *url.URL)) *loginResult {
 	t.Helper()
+	return runLoginFull(t, claims, nil, tamper)
+}
+
+func runLoginWith(t *testing.T, claims stubClaims, cfgMut func(*Config)) *loginResult {
+	t.Helper()
+	return runLoginFull(t, claims, cfgMut, nil)
+}
+
+func runLoginFull(t *testing.T, claims stubClaims, cfgMut func(*Config), tamper func(callback *url.URL, jar *cookiejar.Jar, relayURL *url.URL)) *loginResult {
+	t.Helper()
 	e := newTestRelay(t)
 	iss := newStubIssuer(t, e.cfg.Relay.OIDC.ClientID)
 	iss.claims = claims
@@ -159,6 +169,9 @@ func runLogin(t *testing.T, claims stubClaims, tamper func(callback *url.URL, ja
 	srv := httptest.NewUnstartedServer(nil)
 	e.cfg.Relay.OIDC.IssuerURL = iss.srv.URL
 	e.cfg.Relay.OIDC.RedirectURL = "http://" + srv.Listener.Addr().String() + RouteOIDCCallback
+	if cfgMut != nil {
+		cfgMut(e.cfg)
+	}
 	logger := slog.New(slog.NewJSONHandler(e.logs, nil))
 	rl, err := NewRelay(e.cfg, logger, dropperroot.StaticFS, dropperroot.TemplateFS, RelayOptions{Now: e.clock.Now, WorkTick: testPoll})
 	require.NoError(t, err)
@@ -326,14 +339,16 @@ func TestAdmitOwnerPureRule(t *testing.T) {
 		c.RealmAccess.Roles = roles
 		return c
 	}
-	assert.NoError(t, AdmitOwner(mk(testOwner, true), mk("", false, testRole), testOwner, testRole))
-	assert.NoError(t, AdmitOwner(mk(testOwner, true, testRole), nil, testOwner, testRole))
-	assert.Error(t, AdmitOwner(mk(testOwner, true, testRole), mk("", false), testOwner, testRole), "access token wins")
-	assert.Error(t, AdmitOwner(mk(testOwner, false, testRole), nil, testOwner, testRole))
-	assert.Error(t, AdmitOwner(mk("x@y.z", true, testRole), nil, testOwner, testRole))
-	assert.Error(t, AdmitOwner(nil, nil, testOwner, testRole))
-	assert.Error(t, AdmitOwner(&tokenClaims{}, nil, testOwner, testRole))
-	assert.Error(t, AdmitOwner(mk("", true, testRole), nil, "", testRole), "empty owner email never matches")
+	assert.NoError(t, AdmitOwner(mk(testOwner, true), mk("", false, testRole), "u", testOwner, testRole))
+	assert.NoError(t, AdmitOwner(mk(testOwner, true, testRole), nil, "u", testOwner, testRole))
+	assert.Error(t, AdmitOwner(mk(testOwner, true, testRole), mk("", false), "u", testOwner, testRole), "access token wins")
+	assert.Error(t, AdmitOwner(mk(testOwner, true, testRole), nil, "other-sub", testOwner, testRole), "pinned sub must match")
+	assert.Error(t, AdmitOwner(mk(testOwner, true, testRole), nil, "", testOwner, testRole), "empty pinned sub never matches")
+	assert.Error(t, AdmitOwner(mk(testOwner, false, testRole), nil, "u", testOwner, testRole))
+	assert.Error(t, AdmitOwner(mk("x@y.z", true, testRole), nil, "u", testOwner, testRole))
+	assert.Error(t, AdmitOwner(nil, nil, "u", testOwner, testRole))
+	assert.Error(t, AdmitOwner(&tokenClaims{}, nil, "u", testOwner, testRole))
+	assert.Error(t, AdmitOwner(mk("", true, testRole), nil, "u", "", testRole), "empty owner email never matches")
 }
 
 func TestLogoutClearsSession(t *testing.T) {

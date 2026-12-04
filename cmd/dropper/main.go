@@ -72,6 +72,15 @@ func runRelay(args []string) error {
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- relay.Start() }()
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP) // logrotate: reopen the audit log
+	go func() {
+		for range hup {
+			if err := relay.ReopenAudit(); err != nil {
+				logger.Error(dropper.ErrMsgAuditOpen, dropper.LogFieldError, err)
+			}
+		}
+	}()
 
 	ctx, stop := signalContext()
 	defer stop()

@@ -39,6 +39,11 @@ func TestValidateName(t *testing.T) {
 		{"tab", "a\tb", NameErrControl},
 		{"del", "a\x7fb", NameErrControl},
 		{"c1 control", "a\u0085b", NameErrControl},
+		{"bidi override", "a\u202eb", NameErrControl},
+		{"zero width joiner", "a\u200db", NameErrControl},
+		{"line separator", "a\u2028b", NameErrControl},
+		{"paragraph separator", "a\u2029b", NameErrControl},
+		{"reserved temp prefix", TempFilePrefix + "x", NameErrReserved},
 		{"invalid utf8", "a\xffb", NameErrUTF8},
 		{"truncated utf8", "a\xc3", NameErrUTF8},
 	}
@@ -72,6 +77,6 @@ func TestNewBatchID(t *testing.T) {
 func TestNewTextFileName(t *testing.T) {
 	n, err := NewTextFileName(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	require.NoError(t, err)
-	assert.Regexp(t, `^20260102-030405-[a-z2-7]{4}\.txt\.age$`, n)
+	assert.Regexp(t, `^20260102-030405-[a-z2-7]{8}\.txt\.age$`, n)
 	assert.NoError(t, ValidateName(n))
 }

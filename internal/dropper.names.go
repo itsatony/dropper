@@ -39,7 +39,7 @@ func ValidateName(name string) error {
 		return fmt.Errorf("%w: %s", ErrInvalidName, NameErrBackslash)
 	}
 	for _, r := range name {
-		if r == 0 || unicode.IsControl(r) {
+		if r == 0 || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
 			return fmt.Errorf("%w: %s", ErrInvalidName, NameErrControl)
 		}
 	}
@@ -56,8 +56,10 @@ func randomSuffix(n int) (string, error) {
 }
 
 // NewBatchID returns a subdir/batch id of the form YYYYMMDD-HHMMSS-<4 base32> (UTC).
-func NewBatchID(now time.Time) (string, error) {
-	suffix, err := randomSuffix(BatchIDSuffixChars)
+func NewBatchID(now time.Time) (string, error) { return newTimeID(now, BatchIDSuffixChars) }
+
+func newTimeID(now time.Time, chars int) (string, error) {
+	suffix, err := randomSuffix(chars)
 	if err != nil {
 		return "", err
 	}
@@ -65,9 +67,9 @@ func NewBatchID(now time.Time) (string, error) {
 }
 
 // NewTextFileName returns the generated name of a delivered text drop:
-// <YYYYMMDD-HHMMSS>-<4 base32>.txt.age.
+// <YYYYMMDD-HHMMSS>-<8 base32>.txt.age.
 func NewTextFileName(now time.Time) (string, error) {
-	id, err := NewBatchID(now)
+	id, err := newTimeID(now, TextSuffixChars)
 	if err != nil {
 		return "", err
 	}

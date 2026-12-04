@@ -385,7 +385,7 @@ func TestE2E_TextLinkEncryptedNoPlaintextAnywhere(t *testing.T) {
 	folder := filepath.Join(ag.CodeRoot, "texts")
 	eventually(t, func() bool { return len(dirNames(t, folder)) == 1 }, ".txt.age delivered")
 	name := dirNames(t, folder)[0]
-	assert.Regexp(t, `^\d{8}-\d{6}-[a-z2-7]{4}\.txt\.age$`, name)
+	assert.Regexp(t, `^\d{8}-\d{6}-[a-z2-7]{8}\.txt\.age$`, name)
 	delivered, err := os.ReadFile(filepath.Join(folder, name))
 	require.NoError(t, err)
 	assert.False(t, bytes.Contains(delivered, []byte(canary)), "delivered file must be ciphertext")

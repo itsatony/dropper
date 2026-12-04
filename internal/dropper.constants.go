@@ -42,6 +42,9 @@ const (
 	ConfigKeyRelayListenPort       = "relay.listen_port"
 	ConfigKeyRelayTrustedProxies   = "relay.trusted_proxies"
 	ConfigKeyRelayMetricsListen    = "relay.metrics_listen"
+	ConfigKeyRelayMaxParts         = "relay.max_parts_per_request"
+	ConfigKeyRelayListenAddr       = "relay.listen_addr"
+	ConfigKeyRelayMaxSpool         = "relay.max_spool_bytes"
 	ConfigKeyRelayPublicURL        = "relay.public_url"
 	ConfigKeyRelayStateDir         = "relay.state_dir"
 	ConfigKeyRelayAuditLogPath     = "relay.audit_log_path"
@@ -57,6 +60,7 @@ const (
 	ConfigKeyRelayOIDCClientID     = "relay.oidc.client_id"
 	ConfigKeyRelayOIDCSecret       = "relay.oidc.client_secret"
 	ConfigKeyRelayOIDCRedirectURL  = "relay.oidc.redirect_url"
+	ConfigKeyRelayOIDCOwnerSub     = "relay.oidc.owner_sub"
 	ConfigKeyRelayOIDCOwnerEmail   = "relay.oidc.owner_email"
 	ConfigKeyRelayOIDCRequiredRole = "relay.oidc.required_realm_role"
 	ConfigKeyRelayLoggingLevel     = "relay.logging.level"
@@ -73,6 +77,8 @@ const (
 	EnvRelayLoggingLevel    = "DROPPER_RELAY_LOGGING_LEVEL"
 	EnvRelayLoggingFormat   = "DROPPER_RELAY_LOGGING_FORMAT"
 	EnvRelayStateDir        = "DROPPER_RELAY_STATE_DIR"
+	EnvRelayListenAddr      = "DROPPER_RELAY_LISTEN_ADDR"
+	EnvRelayOIDCOwnerSub    = "DROPPER_RELAY_OIDC_OWNER_SUB"
 	EnvRelayPublicURL       = "DROPPER_RELAY_PUBLIC_URL"
 	EnvRelayAuditLogPath    = "DROPPER_RELAY_AUDIT_LOG_PATH"
 	EnvRelayTextRecipient   = "DROPPER_RELAY_TEXT_RECIPIENT"
@@ -87,6 +93,19 @@ const (
 const (
 	DefaultListenPort         = 8080
 	DefaultMetricsListen      = "127.0.0.1:9310"
+	DefaultMaxPartsPerRequest = 200
+	MaxRefusedParts           = 20
+	MaxResultsEcho            = 100
+	ClipMarker                = "…"
+	DefaultListenAddr         = "127.0.0.1"
+	DefaultMaxSpoolBytes      = int64(50) << 30
+	MinFreeSpoolBytes         = uint64(1) << 30
+	MaxLinkTotalBytes         = int64(100) << 30
+	UploadIdleTimeout         = 60 * time.Second
+	RequestReadTimeout        = 30 * time.Second
+	RateLimitAuth             = 30
+	RateLimitAgentFail        = 10
+	CookieHostPrefix          = "__Host-"
 	DefaultStateDir           = "/var/lib/dropper"
 	DefaultSpoolSubdir        = "spool"
 	DefaultDBFile             = "dropper.db"
@@ -112,7 +131,7 @@ const (
 	MaxMultipartOverhead      = int64(1) << 20
 	TextFormExpansion         = 4
 	MaxLabelLen               = 200
-	MaxLinkFilesCeiling       = 10000
+	MaxLinkFilesCeiling       = 1000
 	MinSessionKeyBytes        = 32
 	AgentOnlineThreshold      = 90 * time.Second
 	SpoolOldestWarnAge        = 24 * time.Hour
@@ -205,6 +224,7 @@ const (
 	NameMaxBytes       = 255
 	BatchIDTimeFormat  = "20060102-150405"
 	BatchIDSuffixBytes = 3 // 3 random bytes -> 5 base32 chars, truncated to BatchIDSuffixChars
+	TextSuffixChars    = 8
 	BatchIDSuffixChars = 4
 	TextFileSuffix     = ".txt.age"
 	TextNameSeparator  = "-"
@@ -393,6 +413,7 @@ const (
 	AuditActionDeleteRefused  = "delete_refused"
 	AuditActionSpoolPurge     = "spool_purge"
 	AuditActionAgentAuthFail  = "agent_auth_failed"
+	AuditActionSessionPrune   = "session_prune"
 )
 
 // --- Permissions ---
@@ -442,6 +463,9 @@ const (
 	ErrMsgNameExists          = "a file with this name already exists in the target folder"
 	ErrMsgNameDuplicate       = "duplicate name in this batch"
 	ErrMsgMalformedMultipart  = "malformed upload request (a file name contains characters HTTP cannot carry?)"
+	ErrMsgTooManyParts        = "too many parts or too many refused files in one request"
+	ErrMsgSpoolFull           = "relay storage is full, try again later"
+	ErrMsgOrphanSpool         = "orphan spool file removed at startup"
 	ErrMsgNoFiles             = "no files in request"
 	ErrMsgNotMultipart        = "request is not multipart"
 	ErrMsgUnknownTarget       = "unknown target machine"
@@ -455,6 +479,7 @@ const (
 	ErrMsgOIDCIDToken         = "oidc id token verification failed"
 	ErrMsgOIDCNoIDToken       = "oidc response has no id_token"
 	ErrMsgOIDCNonce           = "oidc nonce mismatch"
+	ErrMsgOIDCSub             = "subject is not the pinned owner"
 	ErrMsgOIDCEmail           = "email is not the verified owner email"
 	ErrMsgOIDCRole            = "required realm role is missing"
 	ErrMsgOIDCProvider        = "failed to create oidc provider"
@@ -473,6 +498,8 @@ const (
 	ErrMsgConfigAgentHash     = "agent token_sha256 must be 64 hex characters"
 	ErrMsgConfigAgentDup      = "duplicate agent name"
 	ErrMsgConfigProxy         = "invalid trusted_proxies CIDR"
+	ErrMsgConfigRelayURL      = "agent relay_url must be https (http only for loopback)"
+	ErrMsgAgentTooBig         = "file or batch exceeds the agent size limit"
 	ErrMsgConfigDuration      = "invalid duration"
 	ErrMsgConfigOIDCMissing   = "oidc issuer_url, client_id, client_secret, redirect_url and owner_email are required"
 	ErrMsgConfigAgentRequired = "agent relay_url, agent_name, token_file and identity_file are required"
@@ -492,7 +519,7 @@ const (
 	NameErrTooLong   = "name is longer than 255 bytes"
 	NameErrUTF8      = "name is not valid UTF-8"
 	NameErrSeparator = "name contains a path separator"
-	NameErrControl   = "name contains a control character or NUL"
+	NameErrControl   = "name contains a control, format (bidi) or line-separator character"
 	NameErrReserved  = "name uses the reserved dropper temp prefix"
 	NameErrDot       = "name is . or .."
 	NameErrBackslash = "name contains a backslash"

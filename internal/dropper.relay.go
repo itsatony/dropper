@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -30,6 +32,8 @@ type Relay struct {
 	oidc     *OIDCAuth
 	ts       *TemplateSet
 	shareRL  *RateLimiter
+	authRL   *RateLimiter
+	agentRL  *RateLimiter
 	router   *chi.Mux
 	srv      *http.Server
 	now      func() time.Time
@@ -77,6 +81,8 @@ func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts
 		cfg: cfg, logger: logger, store: store, spool: spool, audit: audit, ts: ts,
 		oidc:    opts.OIDC,
 		shareRL: NewRateLimiter(rc.RateLimitShare, RateLimitWindow),
+		authRL:  NewRateLimiter(RateLimitAuth, RateLimitWindow),
+		agentRL: NewRateLimiter(RateLimitAgentFail, RateLimitWindow),
 		now:     opts.Now, workTick: opts.WorkTick, stop: make(chan struct{}),
 	}
 	if rl.now == nil {
@@ -88,12 +94,13 @@ func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts
 	if rl.oidc == nil {
 		rl.oidc = NewOIDCAuth(rc.OIDC, nil)
 	}
+	rl.sweepOrphanSpool()
 	if err := rl.buildRouter(staticFS); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
 	rl.srv = &http.Server{
-		Addr:              net.JoinHostPort("", strconv.Itoa(rc.ListenPort)),
+		Addr:              net.JoinHostPort(rc.ListenAddr, strconv.Itoa(rc.ListenPort)),
 		Handler:           rl.router,
 		ReadHeaderTimeout: DefaultReadHeaderTimeout,
 		IdleTimeout:       DefaultIdleTimeout,
@@ -104,6 +111,7 @@ func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts
 
 func (rl *Relay) buildRouter(staticFS fs.FS) error {
 	r := chi.NewRouter()
+	r.Use(readDeadlines)
 	r.Use(chiMiddleware.Recoverer)
 	r.Use(chiMiddleware.RequestID)
 	r.Use(trustedRealIP(rl.cfg.Relay.trustedNets))
@@ -119,7 +127,7 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", ErrMsgStaticFSSub, err)
 		}
-		r.Handle(RouteStatic, http.StripPrefix(StaticURLPrefix, http.FileServer(http.FS(sub))))
+		r.Handle(RouteStatic, http.StripPrefix(StaticURLPrefix, http.FileServer(noListFS{http.FS(sub)})))
 	}
 
 	// OIDC flow (public).
@@ -228,6 +236,9 @@ func (rl *Relay) purgeLoop() {
 }
 
 func (rl *Relay) purgeOnce() {
+	if err := rl.store.PruneSessions(rl.now()); err != nil {
+		rl.logger.Error(LogMsgPurgeFailed, LogFieldError, err)
+	}
 	files, err := rl.store.ExpiredSpool(rl.now(), rl.cfg.Relay.SpoolTTLDuration())
 	if err != nil {
 		rl.logger.Error(LogMsgPurgeFailed, LogFieldError, err)
@@ -333,4 +344,95 @@ func (rl *Relay) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		status, code = HealthStatusDegraded, http.StatusServiceUnavailable
 	}
 	RespondJSON(w, code, map[string]string{"status": status})
+}
+
+// ReopenAudit reopens the audit log (SIGHUP, logrotate-friendly).
+func (rl *Relay) ReopenAudit() error { return rl.audit.Reopen() }
+
+// sweepOrphanSpool removes spool files no store row references (crash leftovers).
+// It runs before the server accepts traffic, so no upload is in flight.
+func (rl *Relay) sweepOrphanSpool() {
+	refs, err := rl.store.SpoolRefs()
+	if err != nil {
+		rl.logger.Error(LogMsgPurgeFailed, LogFieldError, err)
+		return
+	}
+	entries, err := os.ReadDir(rl.spool.Dir())
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() && !refs[e.Name()] {
+			rl.spool.Remove(e.Name())
+			rl.audit.Log(AuditEntry{Action: AuditActionSpoolPurge, Path: e.Name(), Error: ErrMsgOrphanSpool, Success: true})
+		}
+	}
+}
+
+// spoolFull reports whether the spool reached max_spool_bytes or the disk is nearly full.
+func (rl *Relay) spoolFull() bool {
+	if bytes, _, err := rl.store.SpoolStats(rl.now()); err == nil && bytes >= rl.cfg.Relay.MaxSpoolBytes {
+		return true
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(rl.spool.Dir(), &st); err == nil && st.Bavail*uint64(st.Bsize) < MinFreeSpoolBytes {
+		return true
+	}
+	return false
+}
+
+func (rl *Relay) respondSpoolFull(w http.ResponseWriter) {
+	RespondError(w, http.StatusInsufficientStorage, ErrCodeInternal, ErrMsgSpoolFull)
+}
+
+// idleBody extends the read deadline on every Read, so a slow-drip client is cut off
+// after UploadIdleTimeout without a total cap on legitimately large uploads.
+type idleBody struct {
+	rc   *http.ResponseController
+	body io.ReadCloser
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	_ = b.rc.SetReadDeadline(time.Now().Add(UploadIdleTimeout))
+	n, err := b.body.Read(p)
+	if err != nil {
+		_ = b.rc.SetReadDeadline(time.Time{})
+	}
+	return n, err
+}
+
+func (b *idleBody) Close() error { return b.body.Close() }
+
+// readDeadlines bounds how long a client may take to deliver a request: uploads get a
+// per-read idle deadline, other routes a fixed deadline. The agent long-poll is exempt.
+func readDeadlines(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		switch {
+		case strings.HasPrefix(r.URL.Path, RouteAgentPrefix) && r.Method != http.MethodPost:
+			// long-poll GET: no deadline
+		case r.Method == http.MethodPost && (r.URL.Path == RouteUploads || strings.HasPrefix(r.URL.Path, RouteSharePrefix)):
+			r.Body = &idleBody{rc: rc, body: r.Body}
+		case strings.HasPrefix(r.URL.Path, RouteAgentPrefix):
+			// agent POSTs and blob GETs are bounded by the agent's own timeouts
+		default:
+			_ = rc.SetReadDeadline(time.Now().Add(RequestReadTimeout))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// noListFS serves files but never a directory listing.
+type noListFS struct{ fs http.FileSystem }
+
+func (n noListFS) Open(name string) (http.File, error) {
+	f, err := n.fs.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || st.IsDir() {
+		_ = f.Close()
+		return nil, os.ErrNotExist
+	}
+	return f, nil
 }

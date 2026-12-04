@@ -685,3 +685,27 @@ func (s *Store) DeleteAllSessions() error {
 	_, err := s.db.Exec(`DELETE FROM sessions`)
 	return err
 }
+
+// PruneSessions deletes expired session records.
+func (s *Store) PruneSessions(now time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE expires_at<=?`, ts(now))
+	return err
+}
+
+// SpoolRefs returns the spool file names still referenced by undelivered files.
+func (s *Store) SpoolRefs() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT spool_path FROM files WHERE status=?`, FileStatusSpooled)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]bool{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out[p] = true
+	}
+	return out, rows.Err()
+}

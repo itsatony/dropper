@@ -24,25 +24,28 @@ type Config struct {
 
 // RelayConfig holds all relay configuration.
 type RelayConfig struct {
-	ListenPort     int           `mapstructure:"listen_port" validate:"required,min=1,max=65535"`
-	PublicURL      string        `mapstructure:"public_url" validate:"required"`
-	StateDir       string        `mapstructure:"state_dir" validate:"required"`
-	SpoolDir       string        `mapstructure:"spool_dir"`
-	AuditLogPath   string        `mapstructure:"audit_log_path"`
-	MaxUploadBytes int64         `mapstructure:"max_upload_bytes" validate:"required,min=1024"`
-	MaxBatchBytes  int64         `mapstructure:"max_batch_bytes" validate:"required,min=1024"`
-	DeleteWindow   string        `mapstructure:"delete_window" validate:"required"`
-	SpoolTTL       string        `mapstructure:"spool_ttl" validate:"required"`
-	RateLimitShare int           `mapstructure:"rate_limit_share" validate:"required,min=1,max=10000"`
-	SessionKey     string        `mapstructure:"session_key"`
-	SessionKeyFile string        `mapstructure:"session_key_file"`
-	CookieSecure   bool          `mapstructure:"cookie_secure"`
-	TrustedProxies []string      `mapstructure:"trusted_proxies"`
-	MetricsListen  string        `mapstructure:"metrics_listen"`
-	TextRecipient  string        `mapstructure:"text_recipient" validate:"required"`
-	OIDC           OIDCConfig    `mapstructure:"oidc" validate:"required"`
-	Agents         []AgentEntry  `mapstructure:"agents" validate:"required,min=1,dive"`
-	Logging        LoggingConfig `mapstructure:"logging" validate:"required"`
+	ListenPort         int           `mapstructure:"listen_port" validate:"required,min=1,max=65535"`
+	PublicURL          string        `mapstructure:"public_url" validate:"required"`
+	StateDir           string        `mapstructure:"state_dir" validate:"required"`
+	SpoolDir           string        `mapstructure:"spool_dir"`
+	AuditLogPath       string        `mapstructure:"audit_log_path"`
+	MaxUploadBytes     int64         `mapstructure:"max_upload_bytes" validate:"required,min=1024"`
+	MaxBatchBytes      int64         `mapstructure:"max_batch_bytes" validate:"required,min=1024"`
+	DeleteWindow       string        `mapstructure:"delete_window" validate:"required"`
+	SpoolTTL           string        `mapstructure:"spool_ttl" validate:"required"`
+	RateLimitShare     int           `mapstructure:"rate_limit_share" validate:"required,min=1,max=10000"`
+	SessionKey         string        `mapstructure:"session_key"`
+	SessionKeyFile     string        `mapstructure:"session_key_file"`
+	CookieSecure       bool          `mapstructure:"cookie_secure"`
+	TrustedProxies     []string      `mapstructure:"trusted_proxies"`
+	MetricsListen      string        `mapstructure:"metrics_listen"`
+	ListenAddr         string        `mapstructure:"listen_addr" validate:"required"`
+	MaxSpoolBytes      int64         `mapstructure:"max_spool_bytes" validate:"required,min=1024"`
+	MaxPartsPerRequest int           `mapstructure:"max_parts_per_request" validate:"required,min=1"`
+	TextRecipient      string        `mapstructure:"text_recipient" validate:"required"`
+	OIDC               OIDCConfig    `mapstructure:"oidc" validate:"required"`
+	Agents             []AgentEntry  `mapstructure:"agents" validate:"required,min=1,dive"`
+	Logging            LoggingConfig `mapstructure:"logging" validate:"required"`
 
 	// Resolved at load time (not from YAML).
 	sessionKey    []byte
@@ -60,6 +63,7 @@ type OIDCConfig struct {
 	ClientSecretFile  string `mapstructure:"client_secret_file"`
 	RedirectURL       string `mapstructure:"redirect_url" validate:"required"`
 	OwnerEmail        string `mapstructure:"owner_email" validate:"required"`
+	OwnerSub          string `mapstructure:"owner_sub" validate:"required"`
 	RequiredRealmRole string `mapstructure:"required_realm_role" validate:"required"`
 }
 
@@ -260,6 +264,8 @@ func bindRelayEnv(v *viper.Viper) {
 		ConfigKeyRelayOIDCClientID:    EnvRelayOIDCClientID,
 		ConfigKeyRelayOIDCRedirectURL: EnvRelayOIDCRedirectURL,
 		ConfigKeyRelayOIDCOwnerEmail:  EnvRelayOIDCOwnerEmail,
+		ConfigKeyRelayListenAddr:      EnvRelayListenAddr,
+		ConfigKeyRelayOIDCOwnerSub:    EnvRelayOIDCOwnerSub,
 	} {
 		_ = v.BindEnv(key, env)
 	}
@@ -275,6 +281,9 @@ func setRelayDefaults(v *viper.Viper) {
 	v.SetDefault(ConfigKeyRelayRateLimitShare, DefaultRateLimitShare)
 	v.SetDefault(ConfigKeyRelayCookieSecure, DefaultCookieSecure)
 	v.SetDefault(ConfigKeyRelayMetricsListen, DefaultMetricsListen)
+	v.SetDefault(ConfigKeyRelayMaxParts, DefaultMaxPartsPerRequest)
+	v.SetDefault(ConfigKeyRelayListenAddr, DefaultListenAddr)
+	v.SetDefault(ConfigKeyRelayMaxSpool, DefaultMaxSpoolBytes)
 	v.SetDefault(ConfigKeyRelayTrustedProxies, []string{"127.0.0.1/32", "::1/128"})
 	v.SetDefault(ConfigKeyRelayOIDCRequiredRole, DefaultRequiredRealmRole)
 	v.SetDefault(ConfigKeyRelayLoggingLevel, DefaultLogLevel)
@@ -286,13 +295,15 @@ func setRelayDefaults(v *viper.Viper) {
 
 // AgentConfig is the configuration of `dropper agent`.
 type AgentConfig struct {
-	RelayURL     string            `mapstructure:"relay_url" validate:"required"`
-	AgentName    string            `mapstructure:"agent_name" validate:"required"`
-	TokenFile    string            `mapstructure:"token_file" validate:"required"`
-	IdentityFile string            `mapstructure:"identity_file" validate:"required"`
-	AllowedRoots map[string]string `mapstructure:"allowed_roots"`
-	ManifestPath string            `mapstructure:"manifest_path"`
-	Logging      LoggingConfig     `mapstructure:"logging" validate:"required"`
+	RelayURL      string            `mapstructure:"relay_url" validate:"required"`
+	AgentName     string            `mapstructure:"agent_name" validate:"required"`
+	TokenFile     string            `mapstructure:"token_file" validate:"required"`
+	IdentityFile  string            `mapstructure:"identity_file" validate:"required"`
+	AllowedRoots  map[string]string `mapstructure:"allowed_roots"`
+	ManifestPath  string            `mapstructure:"manifest_path"`
+	MaxFileBytes  int64             `mapstructure:"max_file_bytes"`
+	MaxBatchBytes int64             `mapstructure:"max_batch_bytes"`
+	Logging       LoggingConfig     `mapstructure:"logging" validate:"required"`
 
 	token    string
 	identity age.Identity
@@ -368,6 +379,15 @@ func (c *AgentConfig) resolve() error {
 	}
 	c.home = home
 	c.RelayURL = strings.TrimRight(c.RelayURL, "/")
+	if err := checkRelayURL(c.RelayURL); err != nil {
+		return err
+	}
+	if c.MaxFileBytes <= 0 {
+		c.MaxFileBytes = DefaultMaxUploadBytes
+	}
+	if c.MaxBatchBytes <= 0 {
+		c.MaxBatchBytes = DefaultMaxBatchBytes
+	}
 
 	if len(c.AllowedRoots) == 0 {
 		c.AllowedRoots = map[string]string{RootKeyCode: DefaultRootCode, RootKeyTmp: DefaultRootTmp}
@@ -410,6 +430,23 @@ func (c *AgentConfig) resolve() error {
 	}
 	c.identity = ids[0]
 	return nil
+}
+
+// checkRelayURL requires https; plain http is only allowed for loopback hosts (tests, local dev).
+func checkRelayURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("%s", ErrMsgConfigRelayURL)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if h := u.Hostname(); h == "localhost" || net.ParseIP(h).IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s", ErrMsgConfigRelayURL)
 }
 
 // ExpandHome expands a leading "~" or "~/" to the given home directory.

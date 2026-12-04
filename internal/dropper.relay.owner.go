@@ -33,7 +33,7 @@ func ownerEmail(r *http.Request) string {
 // are redirected to /login; everything else gets 401.
 func (rl *Relay) ownerAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if c, err := r.Cookie(SessionCookieName); err == nil {
+		if c, err := r.Cookie(SessionCookieNameFor(rl.cfg.Relay.CookieSecure)); err == nil {
 			if d, err := ParseSession(rl.cfg.Relay.SessionKeyBytes(), c.Value, rl.now()); err == nil &&
 				strings.EqualFold(d.Email, rl.cfg.Relay.OIDC.OwnerEmail) &&
 				rl.store.SessionValid(d.SID, d.Email, rl.now()) {
@@ -54,6 +54,10 @@ func (rl *Relay) ownerAuth(next http.Handler) http.Handler {
 // --- OIDC routes ---
 
 func (rl *Relay) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !rl.authRL.Allow(clientIP(r)) {
+		RespondError(w, http.StatusTooManyRequests, ErrCodeTooManyReqs, ErrMsgRateLimited)
+		return
+	}
 	secure := rl.cfg.Relay.CookieSecure
 	u, flow, err := rl.oidc.Begin(r.Context(), rl.now())
 	if err != nil {
@@ -71,6 +75,10 @@ func (rl *Relay) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rl *Relay) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
+	if !rl.authRL.Allow(clientIP(r)) {
+		RespondError(w, http.StatusTooManyRequests, ErrCodeTooManyReqs, ErrMsgRateLimited)
+		return
+	}
 	secure := rl.cfg.Relay.CookieSecure
 	http.SetCookie(w, clearCookie(FlowCookieName, RouteOIDCCallback, secure, http.SameSiteLaxMode))
 	refuse := func(err error) {
@@ -127,7 +135,7 @@ func (rl *Relay) handleLogout(w http.ResponseWriter, r *http.Request) {
 	} else if sid, _ := r.Context().Value(ctxSession).(string); sid != "" {
 		_ = rl.store.DeleteSession(sid)
 	}
-	http.SetCookie(w, clearCookie(SessionCookieName, CookiePath, rl.cfg.Relay.CookieSecure, http.SameSiteStrictMode))
+	http.SetCookie(w, clearCookie(SessionCookieNameFor(rl.cfg.Relay.CookieSecure), CookiePath, rl.cfg.Relay.CookieSecure, http.SameSiteStrictMode))
 	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLogout, Actor: ownerEmail(r), Success: true})
 	http.Redirect(w, r, RouteLogin, http.StatusSeeOther)
 }
@@ -274,6 +282,10 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 		RespondError(w, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgNotMultipart)
 		return
 	}
+	if rl.spoolFull() {
+		rl.respondSpoolFull(w)
+		return
+	}
 	now := rl.now()
 	id, err := NewBatchID(now)
 	if err != nil {
@@ -291,6 +303,7 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := &UploadResponse{Results: []UploadFileResult{}}
 	seen := map[string]bool{}
+	parts := 0
 	created := false
 	for {
 		part, err := mr.NextPart()
@@ -301,12 +314,17 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 			rl.respondIngestError(w, err, resp)
 			return
 		}
+		parts++
+		if parts > rc.MaxPartsPerRequest || resp.Refused > MaxRefusedParts {
+			rl.abortIngest(w, resp)
+			return
+		}
 		name, isFile, nerr := rawPartFilename(part.Header)
 		if !isFile || part.FormName() != FormFieldFiles {
 			_ = part.Close()
 			continue
 		}
-		res := UploadFileResult{Name: name}
+		res := UploadFileResult{Name: clipName(name)}
 		switch {
 		case nerr != nil:
 			res.Error = nerr.Error()
@@ -360,7 +378,9 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		res.Size, res.SHA256 = sr.Size, sr.SHA256
-		resp.Results = append(resp.Results, res)
+		if len(resp.Results) < MaxResultsEcho {
+			resp.Results = append(resp.Results, res)
+		}
 		resp.Accepted++
 		UploadsTotal.Inc()
 		UploadBytesTotal.Add(float64(sr.Size))
@@ -384,8 +404,25 @@ func limitedPart(w http.ResponseWriter, part *multipart.Part, max int64) io.Read
 	return http.MaxBytesReader(w, part, max)
 }
 
+// clipName bounds a client-supplied name before it is echoed into results, audit or logs.
+func clipName(s string) string {
+	if len(s) <= NameMaxBytes {
+		return s
+	}
+	return strings.ToValidUTF8(s[:NameMaxBytes], "") + ClipMarker
+}
+
+// abortIngest ends a request that carries too many parts or too many refused files.
+func (rl *Relay) abortIngest(w http.ResponseWriter, resp *UploadResponse) {
+	resp.Results = append(resp.Results, UploadFileResult{Error: ErrMsgTooManyParts})
+	RespondJSON(w, http.StatusUnprocessableEntity, resp)
+}
+
 func (rl *Relay) refuseFile(r *http.Request, resp *UploadResponse, res UploadFileResult, b *Batch, action string) {
-	resp.Results = append(resp.Results, res)
+	res.Error = clipName(res.Error)
+	if len(resp.Results) < MaxResultsEcho {
+		resp.Results = append(resp.Results, res)
+	}
 	resp.Refused++
 	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: action, Path: res.Name, Error: res.Error, Target: b.Target, BatchID: b.ID, LinkID: b.LinkID})
 	rl.logger.Info(LogMsgUploadRejected, LogFieldBatch, b.ID)
