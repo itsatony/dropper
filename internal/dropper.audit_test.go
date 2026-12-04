@@ -125,7 +125,7 @@ func TestAuditLogger_Log_AllFields(t *testing.T) {
 		Path:     "/docs/report.pdf",
 		FileSize: &size,
 		Success:  false,
-		Error:    ErrMsgExtNotAllowed,
+		Error:    ErrMsgForbidden,
 	})
 
 	raw := readRawLines(t, path)
@@ -145,7 +145,7 @@ func TestAuditLogger_Log_OmitsNilFileSize(t *testing.T) {
 
 	al.Log(AuditEntry{
 		ClientIP: "10.0.0.1",
-		Action:   AuditActionDownload,
+		Action:   AuditActionLogout,
 		Path:     "/files/test.txt",
 		FileSize: nil,
 		Success:  true,
@@ -181,7 +181,7 @@ func TestAuditLogger_Log_OmitsEmptyError(t *testing.T) {
 
 	al.Log(AuditEntry{
 		ClientIP: "10.0.0.1",
-		Action:   AuditActionMkdir,
+		Action:   AuditActionLogout,
 		Path:     "/files/newdir",
 		Success:  true,
 		Error:    "",
@@ -315,7 +315,7 @@ func TestAuditLogger_Log_AfterClose(t *testing.T) {
 	assert.NotPanics(t, func() {
 		al.Log(AuditEntry{
 			ClientIP: "10.0.0.2",
-			Action:   AuditActionDownload,
+			Action:   AuditActionLogout,
 			Path:     "/after-close.txt",
 			Success:  true,
 		})
@@ -356,7 +356,7 @@ func TestAuditLogger_Reopen(t *testing.T) {
 	// Write after reopen.
 	al.Log(AuditEntry{
 		ClientIP: "10.0.0.2",
-		Action:   AuditActionDownload,
+		Action:   AuditActionLogout,
 		Path:     "/after.txt",
 		Success:  true,
 	})
@@ -390,7 +390,7 @@ func TestAuditLogger_Reopen_AfterDelete(t *testing.T) {
 
 	al.Log(AuditEntry{
 		ClientIP: "10.0.0.2",
-		Action:   AuditActionDownload,
+		Action:   AuditActionLogout,
 		Path:     "/post-rotate.txt",
 		Success:  true,
 	})
@@ -428,10 +428,10 @@ func TestNewAuditEntry_SetsFields(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/files/test.txt", nil)
 	req.RemoteAddr = "10.0.0.5:54321"
 
-	entry := NewAuditEntry(req, AuditActionDownload, "/files/test.txt")
+	entry := NewAuditEntry(req, AuditActionLogout, "/files/test.txt")
 
 	assert.Equal(t, "10.0.0.5", entry.ClientIP)
-	assert.Equal(t, AuditActionDownload, entry.Action)
+	assert.Equal(t, AuditActionLogout, entry.Action)
 	assert.Equal(t, "/files/test.txt", entry.Path)
 	assert.Empty(t, entry.Timestamp, "timestamp should be empty (set by Log)")
 	assert.False(t, entry.Success, "success should default to false")
