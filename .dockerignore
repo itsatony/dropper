@@ -30,9 +30,9 @@ project_plan/
 
 # Environment / secrets
 .env
-configs/dropper.yaml
-configs/dropper.local.yaml
-!configs/dropper.example.yaml
+configs/relay.yaml
+configs/agent.yaml
+secrets/
 
 # Docker (avoid recursive context)
 docker-compose.yaml

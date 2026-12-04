@@ -11,6 +11,7 @@ type RateLimiter struct {
 	windows map[string][]time.Time // key: IP address
 	limit   int
 	window  time.Duration
+	swept   time.Time
 }
 
 // NewRateLimiter creates a new RateLimiter with the given request limit and
@@ -31,6 +32,16 @@ func (rl *RateLimiter) Allow(ip string) bool {
 
 	now := time.Now()
 	cutoff := now.Add(-rl.window)
+
+	// Periodic sweep of stale keys keeps the map bounded under many distinct IPs.
+	if now.Sub(rl.swept) >= rl.window {
+		for ip, ts := range rl.windows {
+			if len(ts) == 0 || !ts[len(ts)-1].After(cutoff) {
+				delete(rl.windows, ip)
+			}
+		}
+		rl.swept = now
+	}
 
 	timestamps := rl.windows[ip]
 

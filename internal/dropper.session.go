@@ -1,169 +1,127 @@
 package dropper
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-	"fmt"
-	"log/slog"
-	"sync"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
 	"time"
 )
 
-// Session represents an authenticated user session.
-type Session struct {
-	Token        string
-	CreatedAt    time.Time
-	ExpiresAt    time.Time
-	LastAccessed time.Time
+// Cookie purposes keep a flow cookie from ever validating as a session.
+const (
+	purposeSession = "session"
+	purposeFlow    = "flow"
+)
+
+// SessionData is the payload of the owner's session cookie.
+type SessionData struct {
+	SID       string `json:"s"`
+	Email     string `json:"e"`
+	IssuedAt  int64  `json:"i"`
+	ExpiresAt int64  `json:"x"`
 }
 
-// SessionStore manages in-memory sessions with TTL and periodic cleanup.
-type SessionStore struct {
-	mu       sync.Mutex // NOT RWMutex — Get always updates LastAccessed
-	sessions map[string]*Session
-	ttl      time.Duration
-	logger   *slog.Logger
-	stopCh   chan struct{}
-	stopOnce sync.Once
+// FlowData is the short-lived OIDC login state (state, nonce, PKCE verifier, return path).
+type FlowData struct {
+	State     string `json:"s"`
+	Nonce     string `json:"n"`
+	Verifier  string `json:"v"`
+	ExpiresAt int64  `json:"x"`
 }
 
-// NewSessionStore creates a new SessionStore with the given TTL and logger,
-// and starts a background cleanup goroutine.
-func NewSessionStore(ttl time.Duration, logger *slog.Logger) *SessionStore {
-	s := &SessionStore{
-		sessions: make(map[string]*Session),
-		ttl:      ttl,
-		logger:   logger,
-		stopCh:   make(chan struct{}),
-	}
+// ErrBadCookie means a signed cookie failed verification or has expired.
+var ErrBadCookie = errors.New(ErrMsgSessionInvalid)
 
-	logger.Info(LogMsgSessionStoreStart)
+var b64 = base64.RawURLEncoding
 
-	go s.cleanupLoop()
-
-	return s
+func macFor(key []byte, purpose string, payload []byte) []byte {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(purpose))
+	m.Write([]byte{0})
+	m.Write(payload)
+	return m.Sum(nil)
 }
 
-// cleanupLoop runs in the background, periodically removing expired sessions.
-func (s *SessionStore) cleanupLoop() {
-	ticker := time.NewTicker(SessionCleanupInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ticker.C:
-			n := s.CleanupExpired()
-			s.logger.Debug(LogMsgSessionCleanup, slog.Int(LogFieldExpired, n))
-		case <-s.stopCh:
-			s.logger.Info(LogMsgSessionStoreStop)
-			return
-		}
-	}
-}
-
-// Create generates a new session with a crypto/rand token, stores it, and
-// returns the token. An error is returned only if crypto/rand fails.
-func (s *SessionStore) Create() (string, error) {
-	token, err := generateToken()
+// SignValue returns base64(json) "." base64(hmac-sha256) for v under the given purpose.
+func SignValue(key []byte, purpose string, v any) (string, error) {
+	raw, err := json.Marshal(v)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", ErrMsgTokenGeneration, err)
+		return "", err
 	}
-
-	now := time.Now()
-	session := &Session{
-		Token:        token,
-		CreatedAt:    now,
-		ExpiresAt:    now.Add(s.ttl),
-		LastAccessed: now,
-	}
-
-	s.mu.Lock()
-	s.sessions[token] = session
-	s.mu.Unlock()
-
-	s.logger.Info(LogMsgSessionCreated,
-		slog.String(LogFieldSessionID, sessionTokenPrefix(token)),
-	)
-
-	return token, nil
+	return b64.EncodeToString(raw) + SessionSigSeparator + b64.EncodeToString(macFor(key, purpose, raw)), nil
 }
 
-// Get returns the session for the given token, or nil if not found or expired.
-// On a hit it updates LastAccessed. Expired sessions are deleted on access.
-// Takes a write lock because it always mutates LastAccessed on success.
-func (s *SessionStore) Get(token string) *Session {
-	s.mu.Lock()
-
-	session, ok := s.sessions[token]
-	if !ok {
-		s.mu.Unlock()
-		return nil
+// VerifyValue checks the signature in constant time and unmarshals the payload into v.
+func VerifyValue(key []byte, purpose, value string, v any) error {
+	parts := strings.SplitN(value, SessionSigSeparator, 2)
+	if len(parts) != 2 {
+		return ErrBadCookie
 	}
-
-	if time.Now().After(session.ExpiresAt) {
-		delete(s.sessions, token)
-		s.mu.Unlock()
-		s.logger.Debug(LogMsgSessionExpired,
-			slog.String(LogFieldSessionID, sessionTokenPrefix(token)),
-		)
-		return nil
+	raw, err := b64.DecodeString(parts[0])
+	if err != nil {
+		return ErrBadCookie
 	}
-
-	session.LastAccessed = time.Now()
-	s.mu.Unlock()
-	return session
+	sig, err := b64.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(sig, macFor(key, purpose, raw)) {
+		return ErrBadCookie
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return ErrBadCookie
+	}
+	return nil
 }
 
-// Delete removes the session identified by token. It is a no-op if the token
-// is not found.
-func (s *SessionStore) Delete(token string) {
-	s.mu.Lock()
-	delete(s.sessions, token)
-	s.mu.Unlock()
-}
-
-// CleanupExpired removes all expired sessions from the store and returns the
-// number of sessions removed.
-func (s *SessionStore) CleanupExpired() int {
-	now := time.Now()
-	removed := 0
-
-	s.mu.Lock()
-	for token, session := range s.sessions {
-		if now.After(session.ExpiresAt) {
-			delete(s.sessions, token)
-			removed++
-		}
-	}
-	s.mu.Unlock()
-
-	return removed
-}
-
-// Stop signals the background cleanup goroutine to exit. It is safe to call
-// multiple times; subsequent calls are no-ops.
-func (s *SessionStore) Stop() {
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
+// MintSession creates a signed session cookie value valid for SessionMaxAge. The sid
+// must also exist in the store (CreateSession) or the cookie is rejected.
+// Tests use it as the OIDC bypass; production calls it only after admission.
+func MintSession(key []byte, email, sid string, now time.Time) (string, error) {
+	return SignValue(key, purposeSession, SessionData{
+		SID: sid, Email: email, IssuedAt: now.Unix(), ExpiresAt: now.Add(SessionMaxAge).Unix(),
 	})
 }
 
-// generateToken returns a hex-encoded string of SessionTokenBytes random bytes
-// produced by crypto/rand.
-func generateToken() (string, error) {
-	buf := make([]byte, SessionTokenBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
+// ParseSession verifies a session cookie value and returns its data.
+func ParseSession(key []byte, value string, now time.Time) (*SessionData, error) {
+	var d SessionData
+	if err := VerifyValue(key, purposeSession, value, &d); err != nil {
+		return nil, err
 	}
-	return hex.EncodeToString(buf), nil
+	if now.Unix() >= d.ExpiresAt || d.Email == "" || d.SID == "" {
+		return nil, ErrBadCookie
+	}
+	return &d, nil
 }
 
-// sessionTokenPrefix returns the first SessionTokenLogPrefixLen characters of
-// the token for safe log output. If the token is shorter than that, the full
-// token is returned.
-func sessionTokenPrefix(token string) string {
-	if len(token) <= SessionTokenLogPrefixLen {
-		return token
+// sessionCookie builds the Strict session cookie.
+// SessionCookieNameFor returns the session cookie name: __Host- prefixed when Secure
+// (the browser then guarantees Secure, Path=/ and no Domain).
+func SessionCookieNameFor(secure bool) string {
+	if secure {
+		return CookieHostPrefix + SessionCookieName
 	}
-	return token[:SessionTokenLogPrefixLen]
+	return SessionCookieName
+}
+
+func sessionCookie(value string, secure bool) *http.Cookie {
+	return &http.Cookie{ //nolint:gosec // Secure follows config (off only for local http dev)
+		Name: SessionCookieNameFor(secure), Value: value, Path: CookiePath, MaxAge: int(SessionMaxAge.Seconds()),
+		HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode,
+	}
+}
+
+// flowCookie builds the Lax flow cookie (it must survive the cross-site redirect back).
+func flowCookie(value string, secure bool) *http.Cookie {
+	return &http.Cookie{ //nolint:gosec // Secure follows config (off only for local http dev)
+		Name: FlowCookieName, Value: value, Path: RouteOIDCCallback, MaxAge: int(FlowMaxAge.Seconds()),
+		HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode,
+	}
+}
+
+func clearCookie(name, path string, secure bool, same http.SameSite) *http.Cookie {
+	return &http.Cookie{Name: name, //nolint:gosec // clearing cookie; Secure follows config
+		Value: "", Path: path, MaxAge: CookieDeleteMaxAge, HttpOnly: true, Secure: secure, SameSite: same}
 }

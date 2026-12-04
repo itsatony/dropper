@@ -5,30 +5,8 @@ import (
 	"net/http"
 )
 
-// --- Sentinel errors ---
-// Used with errors.Is() to match error categories without string comparison.
-
-var (
-	ErrPathTooLong    = errors.New(ErrMsgPathTooLong)
-	ErrPathTraversal  = errors.New(ErrMsgPathTraversal)
-	ErrPathResolution = errors.New(ErrMsgPathResolution)
-	ErrReadonlyMode   = errors.New(ErrMsgReadonlyMode)
-	ErrExtNotAllowed  = errors.New(ErrMsgExtNotAllowed)
-	ErrNotFound       = errors.New(ErrMsgNotFound)
-	ErrNotDirectory   = errors.New(ErrMsgNotDirectory)
-	ErrNotFile        = errors.New(ErrMsgNotFile)
-	ErrFileTooLarge   = errors.New(ErrMsgFileTooLarge)
-	ErrFileExists     = errors.New(ErrMsgFileExists)
-	ErrListDir        = errors.New(ErrMsgListDir)
-	ErrCreateDir      = errors.New(ErrMsgCreateDir)
-	ErrWriteFile      = errors.New(ErrMsgWriteFile)
-	ErrTempFile       = errors.New(ErrMsgTempFile)
-	ErrRenameFile     = errors.New(ErrMsgRenameFile)
-	ErrFileStat       = errors.New(ErrMsgFileStat)
-	ErrInvalidRelPath = errors.New(ErrMsgInvalidRelPath)
-	ErrDirExists      = errors.New(ErrMsgDirExists)
-	ErrCSRFRejected   = errors.New(ErrMsgCSRFOriginMismatch)
-)
+// ErrCSRFRejected is the sentinel for failed origin validation.
+var ErrCSRFRejected = errors.New(ErrMsgCSRFOriginMismatch)
 
 // DropperError is a typed error that carries HTTP response metadata alongside
 // the error. It supports errors.Is() matching via a sentinel error and
@@ -78,98 +56,6 @@ func NewDropperError(sentinel error, statusCode int, code, safeMsg string, wrapp
 		SafeMsg:    safeMsg,
 		Wrapped:    wrapped,
 	}
-}
-
-// --- Convenience constructors ---
-
-// NewPathTooLongError returns a 400 Bad Request error for paths exceeding MaxPathLength.
-func NewPathTooLongError() *DropperError {
-	return NewDropperError(ErrPathTooLong, http.StatusBadRequest, ErrCodePathTooLong, ErrMsgPathTooLong, nil)
-}
-
-// NewPathTraversalError returns a 403 Forbidden error for path jail violations.
-func NewPathTraversalError() *DropperError {
-	return NewDropperError(ErrPathTraversal, http.StatusForbidden, ErrCodeForbidden, ErrMsgPathTraversal, nil)
-}
-
-// NewPathResolutionError returns a 500 error for path resolution failures.
-func NewPathResolutionError(wrapped error) *DropperError {
-	return NewDropperError(ErrPathResolution, http.StatusInternalServerError, ErrCodeInternal, ErrMsgPathResolution, wrapped)
-}
-
-// NewReadonlyError returns a 403 Forbidden error for write attempts in readonly mode.
-func NewReadonlyError() *DropperError {
-	return NewDropperError(ErrReadonlyMode, http.StatusForbidden, ErrCodeReadonly, ErrMsgReadonlyMode, nil)
-}
-
-// NewExtNotAllowedError returns a 400 Bad Request error for rejected extensions.
-func NewExtNotAllowedError() *DropperError {
-	return NewDropperError(ErrExtNotAllowed, http.StatusBadRequest, ErrCodeExtNotAllowed, ErrMsgExtNotAllowed, nil)
-}
-
-// NewNotFoundError returns a 404 error when a path does not exist.
-func NewNotFoundError(wrapped error) *DropperError {
-	return NewDropperError(ErrNotFound, http.StatusNotFound, ErrCodeNotFound, ErrMsgNotFound, wrapped)
-}
-
-// NewNotDirectoryError returns a 400 Bad Request error when a directory was expected.
-func NewNotDirectoryError() *DropperError {
-	return NewDropperError(ErrNotDirectory, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgNotDirectory, nil)
-}
-
-// NewNotFileError returns a 400 Bad Request error when a file was expected.
-func NewNotFileError() *DropperError {
-	return NewDropperError(ErrNotFile, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgNotFile, nil)
-}
-
-// NewFileTooLargeError returns a 413 error when upload exceeds max size.
-func NewFileTooLargeError() *DropperError {
-	return NewDropperError(ErrFileTooLarge, http.StatusRequestEntityTooLarge, ErrCodeFileTooLarge, ErrMsgFileTooLarge, nil)
-}
-
-// NewFileExistsError returns a 409 error after collision retries are exhausted.
-func NewFileExistsError() *DropperError {
-	return NewDropperError(ErrFileExists, http.StatusConflict, ErrCodeInternal, ErrMsgFileExists, nil)
-}
-
-// NewListDirError returns a 500 error for directory listing failures.
-func NewListDirError(wrapped error) *DropperError {
-	return NewDropperError(ErrListDir, http.StatusInternalServerError, ErrCodeInternal, ErrMsgListDir, wrapped)
-}
-
-// NewCreateDirError returns a 500 error for directory creation failures.
-func NewCreateDirError(wrapped error) *DropperError {
-	return NewDropperError(ErrCreateDir, http.StatusInternalServerError, ErrCodeInternal, ErrMsgCreateDir, wrapped)
-}
-
-// NewWriteFileError returns a 500 error for file write failures.
-func NewWriteFileError(wrapped error) *DropperError {
-	return NewDropperError(ErrWriteFile, http.StatusInternalServerError, ErrCodeInternal, ErrMsgWriteFile, wrapped)
-}
-
-// NewTempFileError returns a 500 error for temp file creation failures.
-func NewTempFileError(wrapped error) *DropperError {
-	return NewDropperError(ErrTempFile, http.StatusInternalServerError, ErrCodeInternal, ErrMsgTempFile, wrapped)
-}
-
-// NewRenameFileError returns a 500 error for atomic rename failures.
-func NewRenameFileError(wrapped error) *DropperError {
-	return NewDropperError(ErrRenameFile, http.StatusInternalServerError, ErrCodeInternal, ErrMsgRenameFile, wrapped)
-}
-
-// NewFileStatError returns a 404 error for stat failures on expected files.
-func NewFileStatError(wrapped error) *DropperError {
-	return NewDropperError(ErrFileStat, http.StatusNotFound, ErrCodeNotFound, ErrMsgFileStat, wrapped)
-}
-
-// NewInvalidRelPathError returns a 400 Bad Request error for invalid relative paths in directory uploads.
-func NewInvalidRelPathError() *DropperError {
-	return NewDropperError(ErrInvalidRelPath, http.StatusBadRequest, ErrCodeInvalidRelPath, ErrMsgInvalidRelPath, nil)
-}
-
-// NewDirExistsError returns a 409 Conflict error when a directory already exists.
-func NewDirExistsError() *DropperError {
-	return NewDropperError(ErrDirExists, http.StatusConflict, ErrCodeDirExists, ErrMsgDirExists, nil)
 }
 
 // NewCSRFError returns a 403 Forbidden error when CSRF origin validation fails.

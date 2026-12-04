@@ -13,10 +13,10 @@ import (
 // TestRateLimiter_AllowUnderLimit verifies that all requests are allowed when
 // the count stays at or below the configured limit.
 func TestRateLimiter_AllowUnderLimit(t *testing.T) {
-	rl := NewRateLimiter(DefaultRateLimitLogin, RateLimitWindow)
+	rl := NewRateLimiter(DefaultRateLimitShare, RateLimitWindow)
 	ip := "192.0.2.1"
 
-	for i := range DefaultRateLimitLogin {
+	for i := range DefaultRateLimitShare {
 		require.True(t, rl.Allow(ip), "call %d should be allowed", i+1)
 	}
 }
@@ -24,24 +24,24 @@ func TestRateLimiter_AllowUnderLimit(t *testing.T) {
 // TestRateLimiter_BlockOverLimit verifies that the (limit+1)th request within
 // the window is denied.
 func TestRateLimiter_BlockOverLimit(t *testing.T) {
-	rl := NewRateLimiter(DefaultRateLimitLogin, RateLimitWindow)
+	rl := NewRateLimiter(DefaultRateLimitShare, RateLimitWindow)
 	ip := "192.0.2.2"
 
-	for i := range DefaultRateLimitLogin {
+	for i := range DefaultRateLimitShare {
 		assert.True(t, rl.Allow(ip), "call %d should be allowed", i+1)
 	}
 
-	assert.False(t, rl.Allow(ip), "call %d should be denied", DefaultRateLimitLogin+1)
+	assert.False(t, rl.Allow(ip), "call %d should be denied", DefaultRateLimitShare+1)
 }
 
 // TestRateLimiter_DifferentIPsIndependent verifies that rate limits for
 // distinct IP addresses are tracked independently.
 func TestRateLimiter_DifferentIPsIndependent(t *testing.T) {
-	rl := NewRateLimiter(DefaultRateLimitLogin, RateLimitWindow)
+	rl := NewRateLimiter(DefaultRateLimitShare, RateLimitWindow)
 	ipA := "1.2.3.4"
 	ipB := "5.6.7.8"
 
-	for i := range DefaultRateLimitLogin {
+	for i := range DefaultRateLimitShare {
 		assert.True(t, rl.Allow(ipA), "ipA call %d should be allowed", i+1)
 		assert.True(t, rl.Allow(ipB), "ipB call %d should be allowed", i+1)
 	}

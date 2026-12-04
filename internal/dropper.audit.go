@@ -19,6 +19,11 @@ type AuditEntry struct {
 	FileSize  *int64 `json:"file_size,omitempty"` // nil = not applicable; 0 = zero-byte file
 	Success   bool   `json:"success"`
 	Error     string `json:"error,omitempty"`
+	Actor     string `json:"actor,omitempty"`    // owner email or agent name
+	Target    string `json:"target,omitempty"`   // target machine
+	BatchID   string `json:"batch_id,omitempty"` // delivery batch
+	LinkID    string `json:"link_id,omitempty"`  // share link id (never the token)
+	Length    *int   `json:"length,omitempty"`   // text length only, never the text
 }
 
 // AuditLogger writes audit entries as JSON lines to an append-only log file.
@@ -44,7 +49,7 @@ func NewAuditLogger(path string, logger *slog.Logger) (*AuditLogger, error) {
 		return nil, fmt.Errorf("%s: %w", ErrMsgAuditOpen, err)
 	}
 
-	logger.Info(LogMsgAuditStarted, LogFieldAuditPath, path)
+	logger.Info(LogMsgAuditStarted, LogFieldAudit, path)
 
 	return &AuditLogger{
 		file:    f,
@@ -59,7 +64,10 @@ func NewAuditLogger(path string, logger *slog.Logger) (*AuditLogger, error) {
 // RFC3339Nano format if not already populated. Errors are logged via slog and
 // never returned — audit failures must not break request handling.
 func (a *AuditLogger) Log(entry AuditEntry) {
-	if !a.enabled {
+	a.mu.Lock()
+	enabled := a.enabled
+	a.mu.Unlock()
+	if !enabled {
 		return
 	}
 
@@ -99,43 +107,35 @@ func NewAuditEntry(r *http.Request, action, path string) AuditEntry {
 	}
 }
 
-// Reopen closes the current audit log file and opens a new handle at the same
-// path. This supports log rotation: an external tool renames the file, then
-// signals the process to call Reopen, which creates a fresh file.
-// File I/O is performed outside the mutex to satisfy the no-mutex-across-I/O rule.
+// Reopen opens a fresh handle at the same path and swaps it in (logrotate: an external tool
+// renames the file, then signals the process). The new file is opened FIRST and the old
+// handle is closed after the swap, so no entry is lost and a failed reopen keeps logging to
+// the old handle. File I/O is performed outside the mutex.
 func (a *AuditLogger) Reopen() error {
 	a.mu.Lock()
-	if !a.enabled {
-		a.mu.Unlock()
+	enabled := a.enabled
+	path := a.path
+	a.mu.Unlock()
+	if !enabled {
 		return nil
 	}
-	oldFile := a.file
-	a.file = nil // Log() will see nil and no-op during rotation
-	a.mu.Unlock()
 
-	// Close old file outside lock.
-	if oldFile != nil {
-		if err := oldFile.Close(); err != nil {
-			return fmt.Errorf("%s: %w", ErrMsgAuditClose, err)
-		}
-	}
-
-	// Open new file outside lock.
-	f, err := os.OpenFile(a.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, FilePermissions)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, FilePermissions)
 	if err != nil {
-		// Disable logger — cannot write without a valid file handle.
-		a.mu.Lock()
-		a.enabled = false
-		a.mu.Unlock()
 		return fmt.Errorf("%s: %w", ErrMsgAuditOpen, err)
 	}
 
-	// Swap in new file under lock.
 	a.mu.Lock()
+	old := a.file
 	a.file = f
 	a.mu.Unlock()
 
-	a.logger.Info(LogMsgAuditReopened, LogFieldAuditPath, a.path)
+	if old != nil {
+		if err := old.Close(); err != nil {
+			return fmt.Errorf("%s: %w", ErrMsgAuditClose, err)
+		}
+	}
+	a.logger.Info(LogMsgAuditReopened, LogFieldAudit, path)
 	return nil
 }
 

@@ -3,7 +3,7 @@
 ## ADR-001: No SFTP -- Local Filesystem Only
 
 **Date:** 2026-03-30
-**Status:** Accepted
+**Status:** Accepted (still true: no SSH/SFTP code; reach is by agents pulling over HTTPS, see ADR-007)
 
 **Context:** Initial design considered including an SFTP client to push files to a remote host. This would require SSH key management, credential storage, connection pooling, and a significant security surface.
 
@@ -18,7 +18,7 @@
 ## ADR-002: In-Memory Sessions
 
 **Date:** 2026-03-30
-**Status:** Accepted
+**Status:** Superseded by ADR-009 (stateless signed cookies; durable state is SQLite)
 
 **Context:** Sessions could be stored in Redis, SQLite, or on disk for persistence across container restarts.
 
@@ -90,3 +90,46 @@
 - CLI tools (curl, API scripts) work without modification — they don't send Origin
 - Comparison is host:port only (scheme-agnostic) to support reverse proxy TLS termination
 - Synchronizer tokens would provide stronger protection at the cost of template complexity and state management; accepted trade-off given SameSite=Strict as the primary defense
+
+## ADR-007: Relay and Pull Agents (1.0)
+
+**Date:** 2026-12-04
+**Status:** Accepted
+
+**Context:** The owner wants to upload from anywhere to dev machines that sit behind NAT. Only the edge host is publicly reachable.
+
+**Decision:** One binary, two modes. `dropper relay` runs on the edge host and queues deliveries; `dropper agent` runs as a systemd user service on each target and PULLS work over outbound HTTPS (long-poll). A machine that is offline receives its files when it returns.
+
+**Consequences:**
+- No inbound connectivity, no SSH keys, no mounts to targets
+- A delivery is addressed by command id; the relay never sends a path, only batch id, root KEY, subdir name and file name, which the agent validates again
+- Undelivered files wait in the spool up to `spool_ttl` (default 7 days) and are purged with an audit line
+
+## ADR-008: Encrypt in the Spool, Never Rewrite Names
+
+**Date:** 2026-12-04
+**Status:** Accepted
+
+**Context:** The relay host is shared infrastructure; files in transit must not be readable there. The old sanitiser silently renamed files.
+
+**Decision:** Every upload is streamed through age (X25519) to the target agent's recipient while the plaintext sha256 is computed; the relay stores only ciphertext in a 0700 spool and deletes it on ack. Text drops are additionally encrypted to a separate `text_recipient` whose identity exists only in the owner's vault (`dropper open` decrypts). File names follow a REJECT rule (valid UTF-8, 1-255 bytes, no `/`, `\`, NUL or control chars, not `.`/`..`): a name is kept byte for byte or the file is refused.
+
+**Consequences:**
+- A relay compromise exposes metadata (names, sizes, hashes), not content
+- Text drops are unreadable even by the target agent
+- Browsers percent-encode `"` in multipart filenames (`%22`) and the relay stores what it receives; a name containing a backslash is refused rather than silently altered
+- A name containing control characters that the MIME header cannot carry makes the whole request fail (400); no partial batch is created
+
+## ADR-009: In-App OIDC for the Owner, Signed Cookies
+
+**Date:** 2026-12-04
+**Status:** Accepted (supersedes ADR-002)
+
+**Context:** The pre-shared secret login is removed. A forward-auth login gate cannot front a loopback container on the edge host.
+
+**Decision:** The relay is itself an OIDC relying party (authorization code + PKCE, `go-oidc`). Admission requires `email_verified`, email equal to the configured owner address, and the realm role (default `dropper-owner`) in the ACCESS token (signature verified against the provider's JWKS, `azp` bound to the client, `sub` equal to the ID token's). If the access token is opaque or fails verification, the roles are read from the verified ID token's `realm_access` claim. The session is an HMAC-signed cookie (HttpOnly, Secure, SameSite=Strict, 12 h); the OIDC state/nonce/PKCE verifier travel in a short-lived Lax flow cookie signed with a different purpose label. Share routes use only an unguessable token (256 bit, only its sha256 stored) and per-IP rate limits; agent routes use per-agent bearer tokens stored as sha256 and compared in constant time.
+
+**Consequences:**
+- Sessions survive restarts (stateless) and die after 12 h
+- Share-link tokens appear in no log: request logs carry the route pattern, not the path
+- The callback hands over to `/` through a same-site meta refresh so the Strict cookie is sent

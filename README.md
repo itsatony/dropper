@@ -1,214 +1,104 @@
 # dropper
 
-A minimal, self-hosted file drop-zone web tool.
+Upload files from anywhere to your own dev machines, and hand out upload links to other people.
 
-Upload files via drag-and-drop or clipboard paste, browse and download from a local directory tree. Deployed as a container with mounted volumes — no SFTP, no SSH, no remote connections. The "remote" is a deployment concern (bind mount, NFS, PVC).
+dropper 1.0 is **one binary, several modes**:
 
-**Stack:** Go 1.25+ / chi/v5 / HTMX / server-rendered HTML templates
-**Module:** `github.com/vAudience/dropper`
-**License:** Apache 2.0
+| Mode | Where | What it does |
+|------|-------|--------------|
+| `dropper relay` | public edge host (container) | owner UI, share pages, encrypted spool, agent API |
+| `dropper agent` | each target machine (systemd **user** service) | pulls deliveries over outbound HTTPS and writes them to disk |
+| `dropper open <file.age>` | anywhere you hold the text identity | decrypts a text drop, plaintext to stdout only |
+| `dropper keygen <file>` | target machine | creates a 0600 age identity, prints only the public recipient |
 
----
+**Stack:** Go 1.25+ / chi/v5 / HTMX / server-rendered templates / SQLite (pure Go) / age
+**Module:** `github.com/vAudience/dropper` **License:** Apache 2.0
 
-## Features
-
-- Drag-and-drop file upload (files and directories with folder structure preservation)
-- Clipboard paste for screenshots (Ctrl+V) with image preview
-- Upload progress bar with real-time percentage
-- Directory browsing with breadcrumb navigation
-- File download (click to download)
-- Directory creation
-- Bookmarks (localStorage)
-- Last-visited directory memory (auto-navigates on return)
-- Sorting by name, date, size
-- Read-only mode (config flag)
-- Pre-shared secret authentication with session cookies
-- Rate-limited login (5 attempts/min/IP)
-- Audit logging (JSON lines, append-only)
-- Prometheus metrics (/metrics)
-- Health endpoint (/healthz with disk usage)
-- Disk usage footer in UI (auto-loaded)
-- Light/dark mode (system preference)
-- Single binary, no frontend build step
-
----
-
-## Quick Start
-
-### Docker (recommended)
-
-```bash
-git clone https://github.com/vAudience/dropper.git
-cd dropper
-bash scripts/setup.sh
+```
+browser --HTTPS--> relay  (owner UI after OIDC login, or /s/{token} share page)
+                     |  file streams through age, encrypted to the TARGET agent's recipient
+                     v
+                   spool (0700, ciphertext only) <--- long-poll, per-agent bearer token ---- agent (outbound only)
+                                                                |
+                                       decrypt, sha256 check, write <root>/<subdir>/<name>, ack -> relay deletes the spool entry
 ```
 
-The setup script detects your container runtime, prompts for configuration, builds the image, and starts the container.
+## What you get
 
-### Manual
+- Upload (drag and drop, paste, multi-file) to a machine into `~/code/uploads` or `/tmp/uploads`
+- **No renaming.** Names are kept byte for byte; an unusable name is refused, never rewritten
+- Every owner upload lands in its own auto-named subdir `YYYYMMDD-HHMMSS-<4 base32>` (UTC)
+- **Delete what you just uploaded, nothing else:** your own batches of the last `delete_window` (default 24 h). The agent removes only files it recorded in its own manifest, and refuses (`foreign_content`) if anything else is in that folder
+- **Share links** (`/s/{token}`): `files` links with a predefined subdir, max file size, max file count, optional total bytes, expiry (default 7 d, max 30 d); `text` links with a text box, max length (default 64 KiB), max submissions (default 1)
+- **Text drops are encrypted** to a separate age recipient whose private identity is only in your vault. Neither the relay nor the target machine can read them
+- Offline machines get their files when they return (spool is kept up to `spool_ttl`, default 7 d)
+- Prometheus metrics (separate loopback listener), JSON audit log of every action, `/healthz`, `/version`
+
+## Filename rule
+
+`ValidateName` (`internal/dropper.names.go`): valid UTF-8, 1-255 bytes, no `/`, no `\`, no NUL or other control characters, not `.` or `..`. Unicode and spaces are kept. The same rule applies to predefined share subdirs. A duplicate name inside one batch refuses the later file. Notes: browsers percent-encode `"` as `%22` in multipart file names; the relay stores what it receives. A name with control characters that MIME headers cannot carry makes the whole request fail with 400 (no partial batch).
+
+## Security model
+
+- **Owner auth:** in-app OIDC (authorization code + PKCE). Admitted only if the ID token has `email_verified`, the email equals `owner_email`, and the realm role (`required_realm_role`, default `dropper-owner`) is in the **access token** (`realm_access.roles`, signature checked against the issuer's JWKS, `azp` must be this client, `sub` must match the ID token). If the access token is opaque or does not verify, the roles are read from the verified **ID token's** `realm_access` claim (Keycloak realm-roles mapper with "add to ID token"). Session: HMAC-signed cookie, HttpOnly, Secure, SameSite=Strict, 12 h. The OIDC state, nonce and PKCE verifier live in a signed, short-lived SameSite=Lax flow cookie. Each session also has a server-side record (SQLite) that is checked on every request together with the configured owner email: `POST /logout` deletes it, so a copied cookie stops working immediately; `POST /logout?all=1` ends every session.
+- **Share links:** 256-bit random token; only `sha256(token)` is stored; the token never appears in logs (request logs carry the route pattern). Per-IP rate limit, Origin/Referer CSRF check on POST, counters enforced in one SQLite transaction before a file or text is accepted.
+- **Agent API:** per-agent bearer token configured as sha256, constant-time compare. An agent only sees its own commands.
+- **Agent writes:** it never accepts a path from the relay, only batch id, root key (`code`/`tmp`), subdir name and file name, each validated again. Roots must be real directories (no symlinks) owned by the agent user and not group/world writable. Subdirs and files are opened relative to directory file descriptors with `O_NOFOLLOW`; a new batch subdir is created exclusively; the final rename is `renameat2(RENAME_NOREPLACE)` (link+unlink fallback), so nothing is ever overwritten.
+- **Client IP:** only a socket peer inside `trusted_proxies` (default loopback) may supply the client IP, via a single `X-Real-IP` (the proxy must overwrite it); `X-Forwarded-For` and `True-Client-IP` are ignored, so spoofed headers cannot dodge per-IP rate limits. Bind the relay to loopback behind your TLS proxy. **Behind Docker** the proxy reaches the relay from the bridge network, so add the bridge CIDR to `trusted_proxies` (the example config includes `172.16.0.0/12`) and have Caddy send `header_up X-Real-IP {remote_host}` (and strip `True-Client-IP`). `/metrics` is served only on `metrics_listen` (default `127.0.0.1:9310`, empty disables), never on the public listener; `/healthz` and `/version` stay public.
+
+### Limits and hardening
+
+- Uploads: per-file `max_upload_bytes`, per-request `max_parts_per_request` (default 200; share links: `max_files` + 20), a request is aborted after 20 refused parts, echoed names are clipped to 255 bytes, `max_spool_bytes` (default 50 GiB) and a 1 GiB free-disk floor answer 507, slow-drip bodies are cut off after 60 s without data, other requests have a 30 s read deadline (the agent long-poll is exempt). Share links are capped at 1000 files and 100 GiB total (a total of 0 means files x size).
+- Owner admission pins `owner_sub` (required) in addition to verified email and role. The session cookie is `__Host-` prefixed when `cookie_secure` is on. `/login`, `/oidc/callback` and repeated agent auth failures are rate limited per IP. `/static/` has no directory listing.
+- Agent: `relay_url` must be https (http only for loopback); `max_file_bytes` and `max_batch_bytes` are enforced before anything is written; a known batch is always written where the local manifest says, never where the relay says.
+- Names containing any Unicode format character except ZWJ/ZWNJ (bidi controls, word joiner, BOM, ...) or U+2028/2029 are refused (ZWJ, ZWNJ and variation selectors are kept).
+- Audit log: append-only JSONL, no built-in rotation. Rotate with logrotate and send `SIGHUP` to the relay (`kill -HUP <pid>` or `docker kill -s HUP dropper-relay`) to reopen the file; plan for roughly one line (about 300 bytes) per file or action.
+- Abuse handling of multipart requests: a request is aborted after too many refused parts. If at least one file was already accepted the answer is **200** and the abort is listed in the results (the accepted files are queued; do not resend them), otherwise 422. Upload bodies have a 60 s idle deadline and an absolute ceiling of max(10 min, declared size at 50 KiB/s); a declared `Content-Length` above `max_batch_bytes` (share links: the link's remaining limits) is answered 413 immediately; the ceiling uses the declared length only after clamping it to that cap and never exceeds `max_upload_duration` (default 2h); every `/agent/v1` request has a 30 s read deadline until an authenticated GET clears it for the long-poll.
+- `spool_dir` must be a dedicated directory (never `state_dir`, never containing the database or audit log); the startup sweep only deletes files named like spool entries (`<32 hex>.age`).
+- Agent auth failures are audited only while the per-IP limiter allows (then every 100th denial).
+- **systemd sandbox:** `ProtectSystem=strict` makes the filesystem read-only except `ReadWritePaths`; the allowed roots must lie under those paths. The unit allows `~/code`, `/tmp` and the state dir; if you move a root (`allowed_roots`) add its parent to `ReadWritePaths`.
+- **Proxy trust:** caddy must send `header_up X-Real-IP {remote_host}` and drop `True-Client-IP`; tighten `trusted_proxies` to the real bridge/proxy CIDR (e.g. the exact docker network subnet) instead of a broad `172.16.0.0/12`.
+- Startup removes spool files no database row references; expired sessions are pruned every 10 minutes.
+
+## Install
+
+### Relay
+
+1. Create a Keycloak confidential client (`dropper`), redirect URI `https://<site>/oidc/callback`, a realm role `dropper-owner` granted to the owner only.
+2. Create `text_recipient`: `age-keygen -o textdrop.key`, store the private key in your vault, put only the `age1...` public key in the relay config, shred the local copy.
+3. `cp configs/relay.example.yaml configs/relay.yaml`, fill it in; put the session key (>= 32 random bytes) and OIDC secret in 0600 files under `secrets/`.
+4. `make docker-build && docker compose up -d` (state volume `/var/lib/dropper` holds the sqlite db, spool, audit log).
+5. Per target: `printf '%s' "$TOKEN" | sha256sum` into `agents[].token_sha256`, the agent's printed recipient into `agents[].recipient`.
+
+### Agent (each target machine, as the normal user)
 
 ```bash
-git clone https://github.com/vAudience/dropper.git
-cd dropper
-# Edit configs/dropper.example.yaml — set your secret
-make run
+make build
+printf '%s' "$AGENT_TOKEN" | bash deploy/install-agent.sh --relay https://drop.example.com --name babylon --binary bin/dropper
 ```
 
----
+The script copies the binary to `~/.local/bin`, writes `~/.config/dropper/agent.yaml`, creates the age identity (0600) if absent and **prints only the public recipient**, reads the token from stdin (never argv), and enables `dropper-agent.service` (`systemctl --user`). Use `loginctl enable-linger` so it survives logout.
+
+### Decrypting a text drop
+
+```bash
+vsec get dropper.textdrop.identity | dropper open 20261205-101500-abcd.txt.age
+```
+
+`dropper open` accepts a raw `AGE-SECRET-KEY-1...` line or vsec's `export VAR='AGE-SECRET-KEY-1...'` line (parsed, not guessed) on stdin and prints the plaintext to stdout; it never writes it to disk.
 
 ## Configuration
 
-Config is loaded from YAML file + env var overrides. Env vars take precedence.
-
-| Key | Env Var | Default | Description |
-|-----|---------|---------|-------------|
-| `dropper.listen_port` | `DROPPER_LISTEN_PORT` | `8080` | HTTP listen port |
-| `dropper.secret` | `DROPPER_SECRET` | — (required) | Pre-shared authentication secret (min 8 chars) |
-| `dropper.session_ttl` | `DROPPER_SESSION_TTL` | `24h` | Session duration |
-| `dropper.rate_limit_login` | `DROPPER_RATE_LIMIT_LOGIN` | `5` | Max login attempts per minute per IP |
-| `dropper.root_dir` | `DROPPER_ROOT_DIR` | `./data` | Root directory to serve |
-| `dropper.readonly` | `DROPPER_READONLY` | `false` | Disable uploads and mkdir |
-| `dropper.max_upload_bytes` | `DROPPER_MAX_UPLOAD_BYTES` | `104857600` | Max upload size (100MB) |
-| `dropper.allowed_extensions` | `DROPPER_ALLOWED_EXTENSIONS` | `[]` (all) | Whitelist of allowed file extensions |
-| `dropper.audit_log_path` | `DROPPER_AUDIT_LOG_PATH` | `dropper_audit.log` | Audit log file path |
-| `dropper.logging.level` | `DROPPER_LOGGING_LEVEL` | `info` | Log level (debug, info, warn, error) |
-| `dropper.logging.format` | `DROPPER_LOGGING_FORMAT` | `json` | Log format (json, console) |
-| `dropper.logging.output` | `DROPPER_LOGGING_OUTPUT` | `stdout` | Log output (stdout, stderr) |
-| `dropper.logging.no_log_paths` | `DROPPER_LOGGING_NO_LOG_PATHS` | `[]` | Paths excluded from request logging (e.g. `/healthz`) |
-
----
-
-## Deployment
-
-### Docker Compose
-
-```yaml
-services:
-  dropper:
-    image: vaudience/dropper:latest
-    build: .
-    ports:
-      - "8080:8080"
-    volumes:
-      - ./configs/dropper.yaml:/etc/dropper/dropper.yaml:ro
-      - ./data:/data
-      - dropper-audit:/var/log
-    environment:
-      - DROPPER_SECRET=your-secret-here
-    command: ["--config", "/etc/dropper/dropper.yaml"]
-volumes:
-  dropper-audit:
-```
-
-### Reverse Proxy (nginx)
-
-```nginx
-server {
-    listen 443 ssl;
-    server_name drop.example.com;
-    ssl_certificate     /etc/ssl/certs/drop.crt;
-    ssl_certificate_key /etc/ssl/private/drop.key;
-    client_max_body_size 100m;
-    location / {
-        proxy_pass http://dropper:8080;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-```
-
-### Reverse Proxy (Caddy)
-
-```
-drop.example.com {
-    reverse_proxy dropper:8080
-}
-```
-
----
+See `configs/relay.example.yaml` and `configs/agent.example.yaml` (every key is commented). Environment overrides (relay): `DROPPER_RELAY_LISTEN_PORT`, `_PUBLIC_URL`, `_STATE_DIR`, `_AUDIT_LOG_PATH`, `_SESSION_KEY`, `_TEXT_RECIPIENT`, `_OIDC_ISSUER_URL`, `_OIDC_CLIENT_ID`, `_OIDC_CLIENT_SECRET`, `_OIDC_REDIRECT_URL`, `_OIDC_OWNER_EMAIL`, `_LOGGING_LEVEL`, `_LOGGING_FORMAT`. Agent: `DROPPER_AGENT_RELAY_URL`, `_AGENT_NAME`, `_TOKEN_FILE`, `_IDENTITY_FILE`, `_LOGGING_LEVEL`. Secrets never appear in logs.
 
 ## Development
 
 ```bash
-make build            # Build binary
-make run              # Run in dev mode (console logging)
-make test             # Run tests with race detector
-make lint             # Run golangci-lint
-make docker-build     # Build container image
-make docker-run       # Run container with example config
-make smoke-test       # Run container E2E smoke test
-make setup            # Interactive setup script
+make test          # go test -race -cover ./internal/... ./cmd/...
+make lint          # golangci-lint v2
+make build         # bin/dropper
 ```
 
----
+Tests include table tests (names, ids, token hashing, link limits and atomic counters, OIDC admission against an in-process stub issuer with a generated key, vsec line parsing, age round trips, delete-only-own-manifest) and an end-to-end suite that runs a relay (`httptest`) and agents in temp dirs: byte-identical delivery with unicode names, offline-then-online, delete scoping, foreign-file refusal, share-link limits/expiry/revoke, text-drop canary checks.
 
-## Architecture
-
-```
-Browser (HTMX) --> HTTPS (reverse proxy) --> dropper (Go/chi) --> /data (mounted volume)
-```
-
-Single Go binary serves everything (API + static assets + templates). No frontend build step.
-
-### Code Layout
-
-```
-cmd/dropper/main.go         -- entrypoint, signal handling
-internal/                    -- flat package, files named dropper.{concern}.go
-  dropper.constants.go       -- all constants (zero magic literals)
-  dropper.config.go          -- config struct + validation
-  dropper.logging.go         -- slog logger factory (JSON/console)
-  dropper.response.go        -- JSON response helpers
-  dropper.server.go          -- chi router setup, middleware
-  dropper.handlers.auth.go   -- login, logout, session middleware
-  dropper.handlers.files.go  -- upload, download, mkdir, browse
-  dropper.handlers.health.go -- /healthz, /metrics
-  dropper.errors.go          -- custom error types
-  dropper.metrics.go         -- Prometheus metrics
-  dropper.fs.go              -- filesystem operations, path jail
-  dropper.session.go         -- in-memory session store
-  dropper.ratelimit.go       -- per-IP rate limiter
-  dropper.csrf.go            -- CSRF Origin/Referer validation
-  dropper.audit.go           -- JSON lines audit logger
-  dropper.templates.go       -- template rendering
-embed.go                     -- go:embed for versions.yaml, static/*, templates/*
-templates/                   -- Go HTML templates
-static/                      -- vendored HTMX, CSS, JS
-```
-
----
-
-## API Routes
-
-| Method | Path | Auth | Description |
-|--------|------|------|-------------|
-| GET | `/login` | No | Login page |
-| POST | `/login` | No | Authenticate with secret |
-| POST | `/logout` | Yes | Destroy session |
-| GET | `/` | Yes | Main file browser view |
-| GET | `/files?path=&sort=&order=` | Yes | File list (HTMX partial) |
-| POST | `/files/upload?path=` | Yes | Upload file(s) |
-| GET | `/files/download?path=` | Yes | Download file |
-| POST | `/files/mkdir?path=&name=` | Yes | Create directory |
-| GET | `/healthz` | No | Health check + disk usage |
-| GET | `/version` | No | Version info |
-| GET | `/metrics` | No | Prometheus metrics |
-| GET | `/static/*` | No | Static assets |
-
----
-
-## Security
-
-- **Path traversal prevention:** Every client-supplied path goes through Clean, Abs, HasPrefix, EvalSymlinks, then re-check. Rejection returns 403 with zero path info in the response.
-- **Upload safety:** Temp dir write, then rename into place. Filename sanitized to `[a-zA-Z0-9_.-]`. Extension whitelist checked before any disk write. `http.MaxBytesReader` enforced.
-- **Authentication:** `crypto/subtle.ConstantTimeCompare` for secret verification. `crypto/rand` for 32-byte session tokens. Rate-limited login.
-- **CSRF protection:** Origin/Referer validation on all state-changing requests (defense-in-depth on top of `SameSite=Strict` cookies).
-- **Security headers:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `X-Permitted-Cross-Domain-Policies: none`.
-
----
-
-## License
-
-Apache 2.0 — see [LICENSE](LICENSE) file.
+Files: `internal/dropper.{names,spool,store,links,oidc,session,relay*,agent*,open,config,...}.go`, all constants in `internal/dropper.constants.go`. Decisions: `ADRs.md`.

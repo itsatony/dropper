@@ -1,12 +1,12 @@
-.PHONY: build run test lint fmt vet tidy docker-build docker-run docker-stop docker-logs setup smoke-test clean
+.PHONY: build run test lint fmt vet tidy docker-build docker-run docker-stop docker-logs clean
 
 BINARY         := bin/dropper
 MODULE         := github.com/vAudience/dropper
 MAIN           := ./cmd/dropper
-CONFIG         := configs/dropper.example.yaml
+CONFIG         := configs/relay.yaml
 DOCKER_IMAGE   := vaudience/dropper
 DOCKER_TAG     := latest
-CONTAINER_NAME := dropper-dev
+CONTAINER_NAME := dropper-relay-dev
 VERSION        := $(shell grep '  version:' versions.yaml | sed 's/.*"\(.*\)"/\1/')
 BUILD_DATE     := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 GIT_COMMIT     := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
@@ -20,8 +20,8 @@ build:
 	go build $(LDFLAGS) -o $(BINARY) $(MAIN)
 
 run:
-	DROPPER_LOGGING_FORMAT=console DROPPER_LOGGING_LEVEL=debug \
-	go run $(LDFLAGS) $(MAIN) --config $(CONFIG)
+	DROPPER_RELAY_LOGGING_FORMAT=console DROPPER_RELAY_LOGGING_LEVEL=debug \
+	go run $(LDFLAGS) $(MAIN) relay --config $(CONFIG)
 
 test:
 	go test -race -cover -count=1 ./internal/... ./cmd/...
@@ -46,13 +46,13 @@ docker-build:
 		-t $(DOCKER_IMAGE):$(DOCKER_TAG) .
 
 docker-run:
-	@mkdir -p data
+	@mkdir -p secrets
 	docker run -d --name $(CONTAINER_NAME) \
-		-p 8080:8080 \
-		-v $(PWD)/configs/dropper.example.yaml:/etc/dropper/dropper.yaml:ro \
-		-v $(PWD)/data:/data \
-		-e DROPPER_SECRET=dev-secret-change-me \
-		$(DOCKER_IMAGE):$(DOCKER_TAG) --config /etc/dropper/dropper.yaml
+		-p 127.0.0.1:3010:8080 \
+		-v $(PWD)/configs/relay.yaml:/etc/dropper/relay.yaml:ro \
+		-v $(PWD)/secrets:/run/secrets:ro \
+		-v dropper-state-dev:/var/lib/dropper \
+		$(DOCKER_IMAGE):$(DOCKER_TAG)
 
 docker-stop:
 	docker stop $(CONTAINER_NAME) 2>/dev/null || true
@@ -60,12 +60,6 @@ docker-stop:
 
 docker-logs:
 	docker logs -f $(CONTAINER_NAME)
-
-setup:
-	bash scripts/setup.sh
-
-smoke-test:
-	bash scripts/smoke_test.sh
 
 clean:
 	rm -rf bin/ coverage.*
