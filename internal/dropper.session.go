@@ -19,6 +19,7 @@ const (
 
 // SessionData is the payload of the owner's session cookie.
 type SessionData struct {
+	SID       string `json:"s"`
 	Email     string `json:"e"`
 	IssuedAt  int64  `json:"i"`
 	ExpiresAt int64  `json:"x"`
@@ -74,11 +75,12 @@ func VerifyValue(key []byte, purpose, value string, v any) error {
 	return nil
 }
 
-// MintSession creates a signed session cookie value valid for SessionMaxAge.
+// MintSession creates a signed session cookie value valid for SessionMaxAge. The sid
+// must also exist in the store (CreateSession) or the cookie is rejected.
 // Tests use it as the OIDC bypass; production calls it only after admission.
-func MintSession(key []byte, email string, now time.Time) (string, error) {
+func MintSession(key []byte, email, sid string, now time.Time) (string, error) {
 	return SignValue(key, purposeSession, SessionData{
-		Email: email, IssuedAt: now.Unix(), ExpiresAt: now.Add(SessionMaxAge).Unix(),
+		SID: sid, Email: email, IssuedAt: now.Unix(), ExpiresAt: now.Add(SessionMaxAge).Unix(),
 	})
 }
 
@@ -88,7 +90,7 @@ func ParseSession(key []byte, value string, now time.Time) (*SessionData, error)
 	if err := VerifyValue(key, purposeSession, value, &d); err != nil {
 		return nil, err
 	}
-	if now.Unix() >= d.ExpiresAt || d.Email == "" {
+	if now.Unix() >= d.ExpiresAt || d.Email == "" || d.SID == "" {
 		return nil, ErrBadCookie
 	}
 	return &d, nil

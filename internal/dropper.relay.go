@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -104,7 +105,7 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 	r := chi.NewRouter()
 	r.Use(chiMiddleware.Recoverer)
 	r.Use(chiMiddleware.RequestID)
-	r.Use(chiMiddleware.RealIP)
+	r.Use(trustedRealIP(rl.cfg.Relay.trustedNets))
 	r.Use(MetricsMiddleware)
 	r.Use(securityHeadersMiddleware)
 	r.Use(requestLoggingMiddleware(rl.cfg.Relay.Logging.NoLogPaths, rl.logger))
@@ -277,8 +278,29 @@ func requestLoggingMiddleware(noLogPaths []string, logger *slog.Logger) func(htt
 	}
 }
 
-// clientIP returns the host part of RemoteAddr (chi RealIP has already applied
-// X-Forwarded-For from the trusted reverse proxy).
+// trustedRealIP replaces r.RemoteAddr by X-Real-IP, but ONLY when the socket peer is in a
+// trusted proxy network. Everyone else is identified by the socket peer, so a spoofed
+// header cannot dodge per-IP rate limits. True-Client-IP and X-Forwarded-For are ignored.
+func trustedRealIP(nets []*net.IPNet) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			peer := net.ParseIP(clientIP(r))
+			if peer != nil {
+				for _, n := range nets {
+					if n.Contains(peer) {
+						if ip := net.ParseIP(strings.TrimSpace(r.Header.Get(HeaderXRealIP))); ip != nil {
+							r.RemoteAddr = net.JoinHostPort(ip.String(), "0")
+						}
+						break
+					}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// clientIP returns the host part of RemoteAddr (set by trustedRealIP behind a proxy).
 func clientIP(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host

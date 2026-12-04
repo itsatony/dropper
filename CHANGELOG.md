@@ -26,6 +26,10 @@ drop-zone server, the pre-shared-secret login and the browse/rename UI are gone.
 - `configs/relay.example.yaml`, `configs/agent.example.yaml`, `deploy/dropper-agent.service`, `deploy/install-agent.sh`, relay Dockerfile (non-root, state volume)
 - ADR-007 (relay and pull agents), ADR-008 (spool encryption, no renaming), ADR-009 (in-app OIDC, signed cookies)
 
+### Security
+- Client IP comes from `X-Real-IP` only when the socket peer is in `trusted_proxies` (default loopback); chi RealIP removed
+- Sessions have a server-side record; logout (and `?all=1`) invalidates copied cookies; the owner email is re-checked on every request
+
 ### Changed
 - Configuration moved from `dropper:` to `relay:` / `agent:` sections; secrets only via files or environment
 - Request logs carry the route pattern instead of the raw path (share tokens never reach logs)

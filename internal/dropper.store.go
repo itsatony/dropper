@@ -655,3 +655,33 @@ func (s *Store) ReleaseBytes(linkID string, n int64) error {
 	_, err := s.db.Exec(`UPDATE links SET used_bytes=MAX(used_bytes-?,0) WHERE id=?`, n, linkID)
 	return err
 }
+
+// --- owner sessions (server-side record; logout invalidates a copied cookie) ---
+
+// CreateSession records a session id (and prunes expired ones).
+func (s *Store) CreateSession(id, email string, now, expires time.Time) error {
+	if _, err := s.db.Exec(`DELETE FROM sessions WHERE expires_at<=?`, ts(now)); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO sessions(id,email,created_at,expires_at) VALUES(?,?,?,?)`, id, email, ts(now), ts(expires))
+	return err
+}
+
+// SessionValid reports whether the session id exists, is unexpired and belongs to email.
+func (s *Store) SessionValid(id, email string, now time.Time) bool {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(1) FROM sessions WHERE id=? AND email=? AND expires_at>?`, id, email, ts(now)).Scan(&n)
+	return err == nil && n > 0
+}
+
+// DeleteSession ends one session.
+func (s *Store) DeleteSession(id string) error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE id=?`, id)
+	return err
+}
+
+// DeleteAllSessions ends every session ("logout everywhere").
+func (s *Store) DeleteAllSessions() error {
+	_, err := s.db.Exec(`DELETE FROM sessions`)
+	return err
+}

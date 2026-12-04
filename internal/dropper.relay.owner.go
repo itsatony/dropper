@@ -18,7 +18,10 @@ import (
 
 type ctxKey int
 
-const ctxOwner ctxKey = iota
+const (
+	ctxOwner ctxKey = iota
+	ctxSession
+)
 
 // ownerEmail returns the admitted owner of the request (empty if none).
 func ownerEmail(r *http.Request) string {
@@ -31,8 +34,12 @@ func ownerEmail(r *http.Request) string {
 func (rl *Relay) ownerAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c, err := r.Cookie(SessionCookieName); err == nil {
-			if d, err := ParseSession(rl.cfg.Relay.SessionKeyBytes(), c.Value, rl.now()); err == nil {
-				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxOwner, d.Email)))
+			if d, err := ParseSession(rl.cfg.Relay.SessionKeyBytes(), c.Value, rl.now()); err == nil &&
+				strings.EqualFold(d.Email, rl.cfg.Relay.OIDC.OwnerEmail) &&
+				rl.store.SessionValid(d.SID, d.Email, rl.now()) {
+				ctx := context.WithValue(r.Context(), ctxOwner, d.Email)
+				ctx = context.WithValue(ctx, ctxSession, d.SID)
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 		}
@@ -92,7 +99,14 @@ func (rl *Relay) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	val, err := MintSession(rl.cfg.Relay.SessionKeyBytes(), email, rl.now())
+	sid, err := RandomHex(RandomIDBytes)
+	if err == nil {
+		err = rl.store.CreateSession(sid, email, rl.now(), rl.now().Add(SessionMaxAge))
+	}
+	var val string
+	if err == nil {
+		val, err = MintSession(rl.cfg.Relay.SessionKeyBytes(), email, sid, rl.now())
+	}
 	if err != nil {
 		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
 		return
@@ -108,6 +122,11 @@ func (rl *Relay) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rl *Relay) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get(QueryParamAll) != "" {
+		_ = rl.store.DeleteAllSessions() // logout everywhere
+	} else if sid, _ := r.Context().Value(ctxSession).(string); sid != "" {
+		_ = rl.store.DeleteSession(sid)
+	}
 	http.SetCookie(w, clearCookie(SessionCookieName, CookiePath, rl.cfg.Relay.CookieSecure, http.SameSiteStrictMode))
 	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLogout, Actor: ownerEmail(r), Success: true})
 	http.Redirect(w, r, RouteLogin, http.StatusSeeOther)

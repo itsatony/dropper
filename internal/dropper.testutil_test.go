@@ -66,10 +66,18 @@ func (c *testClock) Now() time.Time {
 	return c.t
 }
 
-func (e *testEnv) refreshSession() {
-	sess, err := MintSession(e.cfg.Relay.SessionKeyBytes(), testOwner, e.clock.Now())
+// mintValid creates a server-side session record and returns its signed cookie value.
+func (e *testEnv) mintValid(email string) string {
+	sid, err := RandomHex(RandomIDBytes)
 	require.NoError(e.t, err)
-	e.cookie.Value = sess
+	require.NoError(e.t, e.relay.Store().CreateSession(sid, email, e.clock.Now(), e.clock.Now().Add(SessionMaxAge)))
+	v, err := MintSession(e.cfg.Relay.SessionKeyBytes(), email, sid, e.clock.Now())
+	require.NoError(e.t, err)
+	return v
+}
+
+func (e *testEnv) refreshSession() {
+	e.cookie.Value = e.mintValid(testOwner)
 }
 
 func (c *testClock) Advance(d time.Duration) {
@@ -132,9 +140,7 @@ func (e *testEnv) start(opts RelayOptions) {
 	require.NoError(e.t, err)
 	e.relay = rl
 	e.srv = httptest.NewServer(rl.Router())
-	sess, err := MintSession(e.cfg.Relay.SessionKeyBytes(), testOwner, e.clock.Now())
-	require.NoError(e.t, err)
-	e.cookie = &http.Cookie{Name: SessionCookieName, Value: sess}
+	e.cookie = &http.Cookie{Name: SessionCookieName, Value: e.mintValid(testOwner)}
 	e.t.Cleanup(func() {
 		e.srv.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

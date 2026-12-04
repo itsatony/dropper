@@ -40,6 +40,7 @@ const (
 
 const (
 	ConfigKeyRelayListenPort       = "relay.listen_port"
+	ConfigKeyRelayTrustedProxies   = "relay.trusted_proxies"
 	ConfigKeyRelayPublicURL        = "relay.public_url"
 	ConfigKeyRelayStateDir         = "relay.state_dir"
 	ConfigKeyRelayAuditLogPath     = "relay.audit_log_path"
@@ -163,6 +164,7 @@ const (
 const (
 	QueryParamTarget = "target"
 	QueryParamRoot   = "root"
+	QueryParamAll    = "all"
 	QueryParamWait   = "wait"
 	FormFieldFiles   = "files"
 	FormFieldText    = "text"
@@ -292,6 +294,7 @@ const (
 	HeaderOrigin            = "Origin"
 	HeaderReferer           = "Referer"
 	HeaderContentDisp       = "Content-Disposition"
+	HeaderXRealIP           = "X-Real-IP"
 	HeaderAccept            = "Accept"
 	ContentTypeJSON         = "application/json"
 	ContentTypeHTML         = "text/html; charset=utf-8"
@@ -467,6 +470,7 @@ const (
 	ErrMsgConfigRecipient     = "invalid age recipient"
 	ErrMsgConfigAgentHash     = "agent token_sha256 must be 64 hex characters"
 	ErrMsgConfigAgentDup      = "duplicate agent name"
+	ErrMsgConfigProxy         = "invalid trusted_proxies CIDR"
 	ErrMsgConfigDuration      = "invalid duration"
 	ErrMsgConfigOIDCMissing   = "oidc issuer_url, client_id, client_secret, redirect_url and owner_email are required"
 	ErrMsgConfigAgentRequired = "agent relay_url, agent_name, token_file and identity_file are required"
@@ -661,6 +665,12 @@ const (
 	SQLiteDriver = "sqlite"
 	SQLiteDSN    = "file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
 	SQLSchema    = `
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS agents (
   name TEXT PRIMARY KEY,
   last_seen INTEGER NOT NULL

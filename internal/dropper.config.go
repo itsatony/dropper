@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ type RelayConfig struct {
 	SessionKey     string        `mapstructure:"session_key"`
 	SessionKeyFile string        `mapstructure:"session_key_file"`
 	CookieSecure   bool          `mapstructure:"cookie_secure"`
+	TrustedProxies []string      `mapstructure:"trusted_proxies"`
 	TextRecipient  string        `mapstructure:"text_recipient" validate:"required"`
 	OIDC           OIDCConfig    `mapstructure:"oidc" validate:"required"`
 	Agents         []AgentEntry  `mapstructure:"agents" validate:"required,min=1,dive"`
@@ -46,6 +48,7 @@ type RelayConfig struct {
 	deleteWindow  time.Duration
 	spoolTTL      time.Duration
 	textRecipient age.Recipient
+	trustedNets   []*net.IPNet
 }
 
 // OIDCConfig is the owner login configuration (authorization code + PKCE).
@@ -157,6 +160,13 @@ func (c *RelayConfig) resolve() error {
 	if err := validator.New().Struct(c); err != nil {
 		return err
 	}
+	for _, cidr := range c.TrustedProxies {
+		_, n, perr := net.ParseCIDR(cidr)
+		if perr != nil {
+			return fmt.Errorf("%s: %q", ErrMsgConfigProxy, cidr)
+		}
+		c.trustedNets = append(c.trustedNets, n)
+	}
 	var err error
 	if c.deleteWindow, err = time.ParseDuration(c.DeleteWindow); err != nil {
 		return fmt.Errorf("%s: delete_window: %w", ErrMsgConfigDuration, err)
@@ -263,6 +273,7 @@ func setRelayDefaults(v *viper.Viper) {
 	v.SetDefault(ConfigKeyRelaySpoolTTL, DefaultSpoolTTL)
 	v.SetDefault(ConfigKeyRelayRateLimitShare, DefaultRateLimitShare)
 	v.SetDefault(ConfigKeyRelayCookieSecure, DefaultCookieSecure)
+	v.SetDefault(ConfigKeyRelayTrustedProxies, []string{"127.0.0.1/32", "::1/128"})
 	v.SetDefault(ConfigKeyRelayOIDCRequiredRole, DefaultRequiredRealmRole)
 	v.SetDefault(ConfigKeyRelayLoggingLevel, DefaultLogLevel)
 	v.SetDefault(ConfigKeyRelayLoggingFormat, DefaultLogFormat)

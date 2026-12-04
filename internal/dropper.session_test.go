@@ -12,7 +12,7 @@ import (
 func TestSessionRoundTripAndExpiry(t *testing.T) {
 	key := []byte(testSessKey)
 	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	v, err := MintSession(key, testOwner, now)
+	v, err := MintSession(key, testOwner, "sid", now)
 	require.NoError(t, err)
 	d, err := ParseSession(key, v, now.Add(11*time.Hour))
 	require.NoError(t, err)
@@ -26,7 +26,7 @@ func TestSessionRoundTripAndExpiry(t *testing.T) {
 func TestSessionRejectsTampering(t *testing.T) {
 	key := []byte(testSessKey)
 	now := time.Now()
-	v, _ := MintSession(key, testOwner, now)
+	v, _ := MintSession(key, testOwner, "sid", now)
 	for name, bad := range map[string]string{
 		"empty": "", "no dot": "abc", "flipped sig": v[:len(v)-1] + "A", "flipped payload": "A" + v[1:],
 		"extra part": v + ".x", "only dot": ".",
@@ -42,7 +42,7 @@ func TestCookiePurposeSeparation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = ParseSession(key, flow, time.Now())
 	assert.Error(t, err, "a flow cookie is not a session")
-	sess, _ := MintSession(key, testOwner, time.Now())
+	sess, _ := MintSession(key, testOwner, "sid", time.Now())
 	var f FlowData
 	assert.Error(t, VerifyValue(key, purposeFlow, sess, &f), "a session is not a flow cookie")
 }

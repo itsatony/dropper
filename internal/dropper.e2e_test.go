@@ -3,6 +3,7 @@ package dropper
 import (
 	"bytes"
 	"crypto/rand"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -202,9 +203,7 @@ func TestE2E_DeleteOutsideWindowRefused(t *testing.T) {
 	eventually(t, func() bool { _, ok := fileSHA(t, filepath.Join(ag.CodeRoot, b.Subdir, "old.txt")); return ok }, "delivered")
 	e.clock.Advance(25 * time.Hour)
 	// a fresh session is needed: the session cookie lasts 12 h
-	sess, err := MintSession(e.cfg.Relay.SessionKeyBytes(), testOwner, e.clock.Now())
-	require.NoError(t, err)
-	e.cookie.Value = sess
+	e.refreshSession()
 	code, _ := e.ownerPost("/batches/"+b.Batch+"/delete", nil)
 	assert.Equal(t, http.StatusConflict, code)
 	assert.FileExists(t, filepath.Join(ag.CodeRoot, b.Subdir, "old.txt"))
@@ -500,7 +499,7 @@ func TestOwnerAndAgentAuthBoundaries(t *testing.T) {
 
 func mustSession(t *testing.T, key []byte, now time.Time) string {
 	t.Helper()
-	v, err := MintSession(key, testOwner, now)
+	v, err := MintSession(key, testOwner, "sid-x", now)
 	require.NoError(t, err)
 	return v
 }
@@ -560,4 +559,107 @@ func TestOwnerPageListsLinksAndBatches(t *testing.T) {
 	assert.NotContains(t, page, "<b>x</b>", "labels are HTML-escaped")
 	assert.Contains(t, page, "Revoke")
 	assert.Contains(t, page, "Delete")
+}
+
+func shareStatus(t *testing.T, e *testEnv, token string, hdr map[string]string) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, e.srv.URL+RouteSharePrefix+token, nil)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestRateLimitIgnoresSpoofedClientIPHeaders(t *testing.T) {
+	// peer 127.0.0.1 is NOT trusted: spoofed headers must not create new rate-limit buckets
+	e := newTestRelay(t)
+	e.cfg.Relay.RateLimitShare = 2
+	e.cfg.Relay.TrustedProxies = []string{"10.0.0.0/8"}
+	require.NoError(t, e.cfg.Relay.resolve())
+	e.start(RelayOptions{})
+	for i, want := range []int{http.StatusNotFound, http.StatusNotFound, http.StatusTooManyRequests, http.StatusTooManyRequests} {
+		got := shareStatus(t, e, "nope", map[string]string{
+			HeaderXRealIP: fmt.Sprintf("203.0.113.%d", i+1), "True-Client-IP": fmt.Sprintf("198.51.100.%d", i+1), "X-Forwarded-For": fmt.Sprintf("192.0.2.%d", i+1),
+		})
+		assert.Equal(t, want, got, "request %d", i)
+	}
+}
+
+func TestRateLimitUsesXRealIPFromTrustedProxy(t *testing.T) {
+	e := newTestRelay(t)
+	e.cfg.Relay.RateLimitShare = 2
+	e.cfg.Relay.TrustedProxies = []string{"127.0.0.1/32", "::1/128"}
+	require.NoError(t, e.cfg.Relay.resolve())
+	e.start(RelayOptions{})
+	// distinct X-Real-IP values are distinct clients
+	for i := 1; i <= 4; i++ {
+		assert.Equal(t, http.StatusNotFound, shareStatus(t, e, "nope", map[string]string{HeaderXRealIP: fmt.Sprintf("203.0.113.%d", i)}))
+	}
+	// the same X-Real-IP is limited; True-Client-IP / XFF cannot dodge it
+	codes := []int{}
+	for i := 0; i < 4; i++ {
+		codes = append(codes, shareStatus(t, e, "nope", map[string]string{HeaderXRealIP: "203.0.113.99", "True-Client-IP": fmt.Sprintf("198.51.100.%d", i), "X-Forwarded-For": fmt.Sprintf("192.0.2.%d", i)}))
+	}
+	assert.Equal(t, []int{404, 404, 429, 429}, codes)
+	// a garbage X-Real-IP falls back to the socket peer
+	assert.Equal(t, http.StatusNotFound, shareStatus(t, e, "nope", map[string]string{HeaderXRealIP: "not-an-ip"}))
+}
+
+func TestLoginTrustedProxiesConfigValidated(t *testing.T) {
+	e := newTestRelay(t)
+	e.cfg.Relay.TrustedProxies = []string{"not-a-cidr"}
+	assert.ErrorContains(t, e.cfg.Relay.resolve(), ErrMsgConfigProxy)
+}
+
+func TestLogoutInvalidatesCapturedCookie(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	captured := e.cookie.Value
+	code, _ := e.get(RouteRoot, true)
+	require.Equal(t, http.StatusOK, code)
+
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+RouteLogout, nil)
+	req.AddCookie(e.cookie)
+	resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusSeeOther, resp.StatusCode)
+
+	// replaying the copied cookie after logout is rejected
+	e.cookie.Value = captured
+	code, _ = e.get(RouteRoot, true)
+	assert.Equal(t, http.StatusSeeOther, code)
+	c, _ := e.ownerPost(RouteLinks, map[string]string{"kind": "files"})
+	assert.Equal(t, http.StatusUnauthorized, c)
+}
+
+func TestLogoutEverywhereEndsAllSessions(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	other := e.mintValid(testOwner)
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+RouteLogout+"?all=1", nil)
+	req.AddCookie(e.cookie)
+	resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	e.cookie.Value = other
+	code, _ := e.get(RouteRoot, true)
+	assert.Equal(t, http.StatusSeeOther, code)
+}
+
+func TestSessionForOtherEmailRejectedEvenIfSigned(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	e.cookie.Value = e.mintValid("mallory@example.com") // valid signature AND a live server-side record
+	code, _ := e.get(RouteRoot, true)
+	assert.Equal(t, http.StatusSeeOther, code)
+	// a validly signed cookie whose sid was never recorded is rejected too
+	v, err := MintSession(e.cfg.Relay.SessionKeyBytes(), testOwner, "never-recorded", e.clock.Now())
+	require.NoError(t, err)
+	e.cookie.Value = v
+	code, _ = e.get(RouteRoot, true)
+	assert.Equal(t, http.StatusSeeOther, code)
 }
