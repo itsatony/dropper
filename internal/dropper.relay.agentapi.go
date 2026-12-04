@@ -116,6 +116,9 @@ func (rl *Relay) handleAgentWork(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-rl.stop:
+			RespondOK(w, WorkResponse{Commands: []WorkCommand{}})
+			return
 		case <-deadline.C:
 			_ = rl.store.TouchAgent(agent, rl.now())
 			RespondOK(w, WorkResponse{Commands: []WorkCommand{}})

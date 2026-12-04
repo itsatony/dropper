@@ -304,12 +304,15 @@ func (s *Store) DeleteBatch(id, creator string, now time.Time, window time.Durat
 	_ = rows.Close()
 	needAgent := false
 	for _, x := range frs {
-		if x.status == FileStatusSpooled && x.cmd == CmdStatusPending {
+		switch {
+		case x.status == FileStatusSpooled && x.cmd == CmdStatusPending:
+			// never fetched by the agent: drop it from the spool
 			if _, err := tx.Exec(`UPDATE commands SET status=?,done_at=? WHERE file_id=? AND kind=?`, CmdStatusDropped, ts(now), x.id, CmdKindDeliver); err != nil {
 				return nil, err
 			}
 			plan.SpoolPaths = append(plan.SpoolPaths, x.spool)
-		} else {
+		case x.status == FileStatusDelivered, x.status == FileStatusSpooled && x.cmd == CmdStatusSent:
+			// on the agent, or possibly being written right now
 			needAgent = true
 		}
 		if _, err := tx.Exec(`UPDATE files SET status=? WHERE id=?`, FileStatusDeleted, x.id); err != nil {
