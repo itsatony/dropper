@@ -343,8 +343,10 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 		seen[name] = true
 		fileID, _ := RandomHex(RandomIDBytes)
 		rcpt := agent.recipient
-		sr, serr := rl.spool.Store(fileID, limitedPart(w, part, rc.MaxUploadBytes), rcpt)
+		gr := rl.gate.reader(rl, limitedPart(w, part, rc.MaxUploadBytes))
+		sr, serr := rl.spool.Store(fileID, gr, rcpt)
 		if serr != nil {
+			gr.finish()
 			var mbe *http.MaxBytesError
 			if errors.As(serr, &mbe) {
 				res.Error = ErrMsgFileTooLarge
@@ -358,6 +360,7 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 		if !created {
 			if err := rl.store.CreateBatch(*batch); err != nil {
 				rl.spool.Remove(sr.Name)
+				gr.finish()
 				rl.logger.Error(LogMsgInternalError, LogFieldError, err)
 				RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
 				return
@@ -370,6 +373,7 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 			SpoolPath: sr.Name, CipherSize: sr.CipherSize, CreatedAt: rl.now().UTC()}
 		if err := rl.store.AddFileAndDeliver(batch, frec, cmdID); err != nil {
 			rl.spool.Remove(sr.Name)
+			gr.finish()
 			res.Error = ErrMsgInternal
 			if errors.Is(err, ErrNameExists) {
 				res.Error = ErrMsgNameExists
@@ -377,6 +381,7 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 			rl.refuseFile(r, resp, res, batch, AuditActionUploadRefused)
 			continue
 		}
+		gr.finish()
 		res.Size, res.SHA256 = sr.Size, sr.SHA256
 		if len(resp.Results) < MaxResultsEcho {
 			resp.Results = append(resp.Results, res)
@@ -429,6 +434,10 @@ func (rl *Relay) refuseFile(r *http.Request, resp *UploadResponse, res UploadFil
 }
 
 func (rl *Relay) respondIngestError(w http.ResponseWriter, err error, resp *UploadResponse) {
+	if errors.Is(err, ErrSpoolFull) {
+		rl.respondSpoolFull(w)
+		return
+	}
 	var mbe *http.MaxBytesError
 	if errors.As(err, &mbe) {
 		RespondError(w, http.StatusRequestEntityTooLarge, ErrCodeTooLarge, ErrMsgFileTooLarge)
@@ -460,6 +469,7 @@ func (rl *Relay) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
 	for _, p := range plan.SpoolPaths {
 		rl.spool.Remove(p)
 	}
+	rl.gate.release(0)
 	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionBatchDelete, Actor: owner, BatchID: id, Success: true})
 	if strings.Contains(r.Header.Get(HeaderAccept), ContentTypeJSON) {
 		RespondOK(w, map[string]any{"batch": id, "agent_notified": plan.EnqueuedAgent})

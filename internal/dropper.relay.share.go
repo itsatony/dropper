@@ -164,8 +164,10 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 			continue
 		}
 		fileID, _ := RandomHex(RandomIDBytes)
-		sr, serr := rl.spool.Store(fileID, limitedPart(w, part, budget), agent.recipient)
+		gr := rl.gate.reader(rl, limitedPart(w, part, budget))
+		sr, serr := rl.spool.Store(fileID, gr, agent.recipient)
 		if serr != nil {
+			gr.finish()
 			_ = rl.store.ReleaseFile(link.ID)
 			var mbe *http.MaxBytesError
 			if errors.As(serr, &mbe) {
@@ -179,6 +181,7 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 		}
 		if cerr := rl.store.CommitBytes(link.ID, sr.Size); cerr != nil {
 			rl.spool.Remove(sr.Name)
+			gr.finish()
 			_ = rl.store.ReleaseFile(link.ID)
 			res.Error = ErrMsgTotalTooLarge
 			rl.refuseShare(r, resp, res, batch)
@@ -189,6 +192,7 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 			SpoolPath: sr.Name, CipherSize: sr.CipherSize, CreatedAt: rl.now().UTC()}
 		if aerr := rl.store.AddFileAndDeliver(batch, frec, cmdID); aerr != nil {
 			rl.spool.Remove(sr.Name)
+			gr.finish()
 			_ = rl.store.ReleaseFile(link.ID)
 			_ = rl.store.ReleaseBytes(link.ID, sr.Size)
 			res.Error = ErrMsgInternal
@@ -198,6 +202,7 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 			rl.refuseShare(r, resp, res, batch)
 			continue
 		}
+		gr.finish()
 		res.Size, res.SHA256 = sr.Size, sr.SHA256
 		if len(resp.Results) < MaxResultsEcho {
 			resp.Results = append(resp.Results, res)
@@ -300,6 +305,10 @@ func (rl *Relay) shareText(w http.ResponseWriter, r *http.Request, link *Link) {
 	}
 	fail := func(err error) {
 		_ = rl.store.ReleaseSubmission(link.ID)
+		if errors.Is(err, ErrSpoolFull) {
+			rl.respondSpoolFull(w)
+			return
+		}
 		rl.logger.Error(LogMsgInternalError, LogFieldError, err)
 		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
 	}
@@ -323,8 +332,10 @@ func (rl *Relay) shareText(w http.ResponseWriter, r *http.Request, link *Link) {
 	}
 	fileID, _ := RandomHex(RandomIDBytes)
 	// Outer layer: the same spool path as any file (to the agent's recipient).
-	sr, err := rl.spool.Store(fileID, bytes.NewReader(inner), agent.recipient)
+	gr := rl.gate.reader(rl, bytes.NewReader(inner))
+	sr, err := rl.spool.Store(fileID, gr, agent.recipient)
 	if err != nil {
+		gr.finish()
 		fail(err)
 		return
 	}
@@ -333,9 +344,11 @@ func (rl *Relay) shareText(w http.ResponseWriter, r *http.Request, link *Link) {
 		SpoolPath: sr.Name, CipherSize: sr.CipherSize, CreatedAt: now}
 	if err := rl.store.AddFileAndDeliver(batch, frec, cmdID); err != nil {
 		rl.spool.Remove(sr.Name)
+		gr.finish()
 		fail(err)
 		return
 	}
+	gr.finish()
 	UploadsTotal.Inc()
 	LinkUsesTotal.WithLabelValues(LinkKindText).Inc()
 	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionTextSubmit, LinkID: link.ID, Target: batch.Target,

@@ -51,7 +51,7 @@ browser --HTTPS--> relay  (owner UI after OIDC login, or /s/{token} share page)
 - Uploads: per-file `max_upload_bytes`, per-request `max_parts_per_request` (default 200; share links: `max_files` + 20), a request is aborted after 20 refused parts, echoed names are clipped to 255 bytes, `max_spool_bytes` (default 50 GiB) and a 1 GiB free-disk floor answer 507, slow-drip bodies are cut off after 60 s without data, other requests have a 30 s read deadline (the agent long-poll is exempt). Share links are capped at 1000 files and 100 GiB total (a total of 0 means files x size).
 - Owner admission pins `owner_sub` (required) in addition to verified email and role. The session cookie is `__Host-` prefixed when `cookie_secure` is on. `/login`, `/oidc/callback` and repeated agent auth failures are rate limited per IP. `/static/` has no directory listing.
 - Agent: `relay_url` must be https (http only for loopback); `max_file_bytes` and `max_batch_bytes` are enforced before anything is written; a known batch is always written where the local manifest says, never where the relay says.
-- Names containing bidi controls, U+2028/2029 or the BOM are refused (ZWJ, ZWNJ and variation selectors are kept).
+- Names containing any Unicode format character except ZWJ/ZWNJ (bidi controls, word joiner, BOM, ...) or U+2028/2029 are refused (ZWJ, ZWNJ and variation selectors are kept).
 - Audit log: append-only JSONL, no built-in rotation. Rotate with logrotate and send `SIGHUP` to the relay (`kill -HUP <pid>` or `docker kill -s HUP dropper-relay`) to reopen the file; plan for roughly one line (about 300 bytes) per file or action.
 - Startup removes spool files no database row references; expired sessions are pruned every 10 minutes.
 

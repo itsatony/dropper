@@ -188,6 +188,7 @@ func (rl *Relay) handleAgentAck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rl.spool.Remove(spoolName) // spool entry is deleted on ack (terminal either way)
+	rl.gate.release(0)
 	DeliveriesTotal.WithLabelValues(agent, status).Inc()
 	action, ok := AuditActionDelivered, status == AckStatusOK
 	switch {

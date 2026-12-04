@@ -40,6 +40,7 @@ type Relay struct {
 	workTick time.Duration
 
 	msrv     *http.Server
+	gate     spoolGate
 	stopOnce sync.Once
 	stop     chan struct{}
 	wg       sync.WaitGroup
@@ -246,6 +247,7 @@ func (rl *Relay) purgeOnce() {
 	}
 	for _, f := range files {
 		rl.spool.Remove(f.SpoolPath)
+		rl.gate.release(0)
 		size := f.Size
 		rl.audit.Log(AuditEntry{Action: AuditActionSpoolPurge, Path: f.Name, FileSize: &size, BatchID: f.BatchID, Success: true})
 		rl.logger.Info(LogMsgSpoolPurged, LogFieldFileID, f.ID, LogFieldBatch, f.BatchID)
@@ -435,4 +437,86 @@ func (n noListFS) Open(name string) (http.File, error) {
 		return nil, os.ErrNotExist
 	}
 	return f, nil
+}
+
+// ErrSpoolFull aborts a streaming write that would exceed max_spool_bytes or the disk floor.
+var ErrSpoolFull = errors.New(ErrMsgSpoolFull)
+
+// spoolGate enforces max_spool_bytes and the free-disk floor WHILE bytes stream in, so
+// parallel uploads cannot each pass a pre-check and overshoot. inflight counts bytes of
+// files being written; the stored base is re-read from the store whenever a file was
+// committed or removed (gen changed). Counting is conservative (bytes may be counted in
+// both inflight and the base for a moment).
+type spoolGate struct {
+	mu       sync.Mutex
+	inflight int64
+	gen      uint64
+	base     int64
+	baseGen  uint64
+	haveBase bool
+}
+
+func (g *spoolGate) reserve(rl *Relay, n int64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.haveBase || g.baseGen != g.gen {
+		bytes, _, err := rl.store.SpoolStats(rl.now())
+		if err != nil {
+			return err
+		}
+		g.base, g.baseGen, g.haveBase = bytes, g.gen, true
+	}
+	if g.base+g.inflight+n > rl.cfg.Relay.MaxSpoolBytes {
+		return ErrSpoolFull
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(rl.spool.Dir(), &st); err == nil && int64(st.Bavail*uint64(st.Bsize))-g.inflight-n < int64(MinFreeSpoolBytes) {
+		return ErrSpoolFull
+	}
+	g.inflight += n
+	return nil
+}
+
+// release returns reserved bytes and invalidates the cached base (a commit or failure happened).
+func (g *spoolGate) release(n int64) {
+	g.mu.Lock()
+	g.inflight -= n
+	g.gen++
+	g.mu.Unlock()
+}
+
+// gatedReader reserves ciphertext-sized bytes (plaintext plus an encryption overhead
+// margin) for every chunk it hands to the spool writer.
+type gatedReader struct {
+	rl       *Relay
+	r        io.Reader
+	reserved int64
+	done     bool
+}
+
+func (g *spoolGate) reader(rl *Relay, r io.Reader) *gatedReader { return &gatedReader{rl: rl, r: r} }
+
+func (gr *gatedReader) Read(p []byte) (int, error) {
+	n, err := gr.r.Read(p)
+	if n > 0 {
+		cost := int64(n) + int64(n)/SpoolOverheadDivisor
+		if gr.reserved == 0 {
+			cost += SpoolHeaderMargin
+		}
+		if rerr := gr.rl.gate.reserve(gr.rl, cost); rerr != nil {
+			return 0, rerr
+		}
+		gr.reserved += cost
+	}
+	return n, err
+}
+
+// finish releases the reservation once the file is committed to (or removed from) the
+// store. It is idempotent.
+func (gr *gatedReader) finish() {
+	if gr.done {
+		return
+	}
+	gr.done = true
+	gr.rl.gate.release(gr.reserved)
 }

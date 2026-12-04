@@ -99,6 +99,8 @@ const (
 	ClipMarker                = "…"
 	DefaultListenAddr         = "127.0.0.1"
 	DefaultMaxSpoolBytes      = int64(50) << 30
+	SpoolOverheadDivisor      = 512
+	SpoolHeaderMargin         = 1024
 	MinFreeSpoolBytes         = uint64(1) << 30
 	MaxLinkTotalBytes         = int64(100) << 30
 	UploadIdleTimeout         = 60 * time.Second

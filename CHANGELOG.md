@@ -37,7 +37,7 @@ drop-zone server, the pre-shared-secret login and the browse/rename UI are gone.
 - `listen_addr` (default 127.0.0.1); `max_spool_bytes` + free-space floor (507); upload idle deadline and per-request read deadlines; link ceilings (1000 files, 100 GiB)
 - `owner_sub` pinned (required); `__Host-` session cookie; login/callback/agent-failure rate limits; no `/static/` listing; rate-limiter sweep
 - Agent: https-only relay URL, `max_file_bytes`/`max_batch_bytes`, known batches always use the manifest root
-- Names: Bidi controls, U+2028/2029 and BOM refused (ZWJ, ZWNJ, variation selectors kept); text drop names use 8 base32 characters
+- Names: Unicode Cf (except ZWJ/ZWNJ) and U+2028/2029 refused; max_spool_bytes and the free-disk floor are enforced while streaming (in-flight byte gate, 507); text drop names use 8 base32 characters
 - SIGHUP reopens the audit log; startup orphan-spool sweep; periodic session pruning; ack status whitelist
 - `install-agent.sh` validates inputs, writes config with printf, creates the identity before the token; unit sandboxed with `ProtectSystem=strict`
 

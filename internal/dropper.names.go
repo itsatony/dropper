@@ -86,10 +86,18 @@ func RandomHex(n int) (string, error) {
 }
 
 // isSpoofingRune reports the characters that can make a name display differently from its
-// bytes: bidi controls (U+061C, U+200E/F, U+202A-E, U+2066-9), the line/paragraph
-// separators U+2028/2029 and the BOM U+FEFF. Other format characters (ZWJ, ZWNJ, variation
-// selectors) are legitimate in emoji and scripts and are kept.
+// bytes or hide content: EVERY Unicode format character (Cf: bidi controls, word joiner
+// U+2060, BOM U+FEFF, invisible operators, ...) except ZWNJ (U+200C) and ZWJ (U+200D),
+// which ordinary scripts and emoji sequences need; the line/paragraph separators
+// (Zl, Zp: U+2028/2029); and, as explicit defense in depth, the bidi/BOM set. Variation
+// selectors are category Mn, not Cf, and stay allowed.
 func isSpoofingRune(r rune) bool {
+	if r == 0x200C || r == 0x200D {
+		return false
+	}
+	if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+		return true
+	}
 	switch {
 	case r == 0x061C, r == 0x200E, r == 0x200F, r == 0x2028, r == 0x2029, r == 0xFEFF:
 		return true

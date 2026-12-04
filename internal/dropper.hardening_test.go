@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -92,16 +93,20 @@ func TestRateLimiterSweepsStaleKeys(t *testing.T) {
 
 func TestSpoolFullReturns507(t *testing.T) {
 	e := newTestRelay(t)
-	e.cfg.Relay.MaxSpoolBytes = 1024
+	e.cfg.Relay.MaxSpoolBytes = 1500
 	e.start(RelayOptions{})
-	code, _ := e.ownerUpload(testAgentB, RootKeyCode, []uploadFile{{"big", randBytes(t, 4096)}})
+	code, _ := e.ownerUpload(testAgentB, RootKeyCode, []uploadFile{{"big", randBytes(t, 300)}})
 	require.Equal(t, http.StatusOK, code)
 	code, _ = e.ownerUpload(testAgentB, RootKeyCode, []uploadFile{{"more", []byte("x")}})
 	assert.Equal(t, http.StatusInsufficientStorage, code)
 	token, _ := e.createLink(map[string]string{"kind": "files", "machine": testAgentB, "root": RootKeyCode, "subdir": "x", "max_file_mib": "1", "max_files": "1", "expiry_days": "1"})
 	code, _ = e.shareUpload(token, []uploadFile{{"a", []byte("a")}})
 	assert.Equal(t, http.StatusInsufficientStorage, code)
-	assert.Equal(t, http.StatusInsufficientStorage, e.shareText(token, "x"))
+	ttoken, tid := e.createLink(map[string]string{"kind": "text", "machine": testAgentB, "root": RootKeyCode, "subdir": "t", "max_text_kib": "1", "max_submissions": "1", "expiry_days": "1"})
+	assert.Equal(t, http.StatusInsufficientStorage, e.shareText(ttoken, "x"))
+	l, err := e.relay.Store().LinkByID(tid)
+	require.NoError(t, err)
+	assert.Equal(t, 0, l.UsedSubmiss, "the submission slot is given back")
 }
 
 func TestLinkCeilings(t *testing.T) {
@@ -229,4 +234,60 @@ func TestWriterKnownBatchUsesManifestRoot(t *testing.T) {
 	require.Equal(t, AckStatusOK, res.Status, res.Detail)
 	assert.FileExists(t, filepath.Join(e.code, "s1", "b"))
 	assert.NoDirExists(t, e.cfg.AllowedRoots[RootKeyTmp])
+}
+
+func TestSpoolCapEnforcedWhileStreamingUnderConcurrency(t *testing.T) {
+	e := newTestRelay(t)
+	const capBytes = 1 << 20
+	e.cfg.Relay.MaxSpoolBytes = capBytes
+	e.start(RelayOptions{})
+	const uploaders = 8
+	codes := make(chan int, uploaders)
+	var wg sync.WaitGroup
+	for i := 0; i < uploaders; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			c, _ := e.ownerUpload(testAgentB, RootKeyCode, []uploadFile{{fmt.Sprintf("f%d", i), randBytes(t, 400<<10)}})
+			codes <- c
+		}(i)
+	}
+	wg.Wait()
+	close(codes)
+	ok, full := 0, 0
+	for c := range codes {
+		switch c {
+		case http.StatusOK:
+			ok++
+		case http.StatusInsufficientStorage, http.StatusUnprocessableEntity:
+			full++
+		}
+	}
+	assert.GreaterOrEqual(t, ok, 1)
+	assert.LessOrEqual(t, ok, 2, "400 KiB files: at most two fit under a 1 MiB cap")
+	assert.GreaterOrEqual(t, full, uploaders-2, "the others get 507")
+	stored, _, err := e.relay.Store().SpoolStats(e.clock.Now())
+	require.NoError(t, err)
+	assert.LessOrEqual(t, stored, int64(capBytes), "stored ciphertext never exceeds the cap")
+	files := spoolFiles(t, e)
+	assert.Len(t, files, ok, "no partial spool files are left behind")
+	var inflight int64
+	e.relay.gate.mu.Lock()
+	inflight = e.relay.gate.inflight
+	e.relay.gate.mu.Unlock()
+	assert.Zero(t, inflight, "all reservations are released")
+}
+
+func TestSpoolCapReleasesShareSlot(t *testing.T) {
+	e := newTestRelay(t)
+	e.cfg.Relay.MaxSpoolBytes = 100 << 10
+	e.start(RelayOptions{})
+	token, id := e.createLink(map[string]string{"kind": "files", "machine": testAgentB, "root": RootKeyCode, "subdir": "q", "max_file_mib": "1", "max_files": "3", "expiry_days": "1"})
+	code, _ := e.shareUpload(token, []uploadFile{{"big", randBytes(t, 400<<10)}})
+	assert.Equal(t, http.StatusInsufficientStorage, code)
+	l, err := e.relay.Store().LinkByID(id)
+	require.NoError(t, err)
+	assert.Equal(t, 0, l.UsedFiles, "the reserved slot is given back")
+	assert.Equal(t, int64(0), l.UsedBytes)
+	assert.Empty(t, spoolFiles(t, e))
 }
