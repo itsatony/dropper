@@ -411,7 +411,7 @@ func TestAuditLogger_Reopen_FailurePath(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), ErrMsgAuditOpen)
 
-	// Logger should be disabled after failed reopen — Log must not panic.
+	// A failed reopen keeps the old handle: Log must not panic and keeps working.
 	assert.NotPanics(t, func() {
 		al.Log(AuditEntry{
 			ClientIP: "10.0.0.1",

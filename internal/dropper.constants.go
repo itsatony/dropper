@@ -103,6 +103,9 @@ const (
 	SpoolHeaderMargin         = 1024
 	MinFreeSpoolBytes         = uint64(1) << 30
 	MaxLinkTotalBytes         = int64(100) << 30
+	UploadCeilingMin          = 10 * time.Minute
+	UploadMinRate             = int64(50) << 10
+	AuditSampleEvery          = 100
 	UploadIdleTimeout         = 60 * time.Second
 	RequestReadTimeout        = 30 * time.Second
 	RateLimitAuth             = 30
@@ -502,6 +505,7 @@ const (
 	ErrMsgConfigProxy         = "invalid trusted_proxies CIDR"
 	ErrMsgConfigRelayURL      = "agent relay_url must be https (http only for loopback)"
 	ErrMsgAgentTooBig         = "file or batch exceeds the agent size limit"
+	ErrMsgConfigSpoolDir      = "spool_dir must be a dedicated directory (not state_dir, not containing the database or audit log)"
 	ErrMsgConfigDuration      = "invalid duration"
 	ErrMsgConfigOIDCMissing   = "oidc issuer_url, client_id, client_secret, redirect_url and owner_email are required"
 	ErrMsgConfigAgentRequired = "agent relay_url, agent_name, token_file and identity_file are required"

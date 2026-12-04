@@ -53,6 +53,11 @@ browser --HTTPS--> relay  (owner UI after OIDC login, or /s/{token} share page)
 - Agent: `relay_url` must be https (http only for loopback); `max_file_bytes` and `max_batch_bytes` are enforced before anything is written; a known batch is always written where the local manifest says, never where the relay says.
 - Names containing any Unicode format character except ZWJ/ZWNJ (bidi controls, word joiner, BOM, ...) or U+2028/2029 are refused (ZWJ, ZWNJ and variation selectors are kept).
 - Audit log: append-only JSONL, no built-in rotation. Rotate with logrotate and send `SIGHUP` to the relay (`kill -HUP <pid>` or `docker kill -s HUP dropper-relay`) to reopen the file; plan for roughly one line (about 300 bytes) per file or action.
+- Abuse handling of multipart requests: a request is aborted after too many refused parts. If at least one file was already accepted the answer is **200** and the abort is listed in the results (the accepted files are queued; do not resend them), otherwise 422. Upload bodies have a 60 s idle deadline and an absolute ceiling of max(10 min, declared size at 50 KiB/s); every `/agent/v1` request has a 30 s read deadline until an authenticated GET clears it for the long-poll.
+- `spool_dir` must be a dedicated directory (never `state_dir`, never containing the database or audit log); the startup sweep only deletes files named like spool entries (`<32 hex>.age`).
+- Agent auth failures are audited only while the per-IP limiter allows (then every 100th denial).
+- **systemd sandbox:** `ProtectSystem=strict` makes the filesystem read-only except `ReadWritePaths`; the allowed roots must lie under those paths. The unit allows `~/code`, `/tmp` and the state dir; if you move a root (`allowed_roots`) add its parent to `ReadWritePaths`.
+- **Proxy trust:** caddy must send `header_up X-Real-IP {remote_host}` and drop `True-Client-IP`; tighten `trusted_proxies` to the real bridge/proxy CIDR (e.g. the exact docker network subnet) instead of a broad `172.16.0.0/12`.
 - Startup removes spool files no database row references; expired sessions are pruned every 10 minutes.
 
 ## Install

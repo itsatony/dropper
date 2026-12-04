@@ -165,6 +165,9 @@ func (c *RelayConfig) resolve() error {
 	if err := validator.New().Struct(c); err != nil {
 		return err
 	}
+	if err := checkSpoolDir(c); err != nil {
+		return err
+	}
 	for _, cidr := range c.TrustedProxies {
 		_, n, perr := net.ParseCIDR(cidr)
 		if perr != nil {
@@ -458,4 +461,19 @@ func ExpandHome(p, home string) string {
 		return filepath.Join(home, p[len(HomePrefix):])
 	}
 	return p
+}
+
+// checkSpoolDir refuses a spool directory that is the state dir or that contains the
+// database or audit log (the orphan sweep and purge must never be able to touch them).
+func checkSpoolDir(c *RelayConfig) error {
+	spool := filepath.Clean(c.SpoolDir)
+	if spool == filepath.Clean(c.StateDir) {
+		return fmt.Errorf("%s", ErrMsgConfigSpoolDir)
+	}
+	for _, p := range []string{filepath.Join(c.StateDir, DefaultDBFile), c.AuditLogPath} {
+		if rel, err := filepath.Rel(spool, filepath.Clean(p)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("%s", ErrMsgConfigSpoolDir)
+		}
+	}
+	return nil
 }

@@ -418,9 +418,15 @@ func clipName(s string) string {
 }
 
 // abortIngest ends a request that carries too many parts or too many refused files.
+// If files were already accepted the answer is 200 (the accepted files are queued and must
+// NOT be resent; the refusal is listed in the results), otherwise 422.
 func (rl *Relay) abortIngest(w http.ResponseWriter, resp *UploadResponse) {
 	resp.Results = append(resp.Results, UploadFileResult{Error: ErrMsgTooManyParts})
-	RespondJSON(w, http.StatusUnprocessableEntity, resp)
+	status := http.StatusUnprocessableEntity
+	if resp.Accepted > 0 {
+		status = http.StatusOK
+	}
+	RespondJSON(w, status, resp)
 }
 
 func (rl *Relay) refuseFile(r *http.Request, resp *UploadResponse, res UploadFileResult, b *Batch, action string) {

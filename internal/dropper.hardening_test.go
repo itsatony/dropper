@@ -1,7 +1,9 @@
 package dropper
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,8 +46,9 @@ func TestIngestCapsTotalParts(t *testing.T) {
 		files = append(files, uploadFile{fmt.Sprintf("f%d", i), []byte("x")})
 	}
 	code, resp := e.ownerUpload(testAgentA, RootKeyCode, files)
-	assert.Equal(t, http.StatusUnprocessableEntity, code)
+	assert.Equal(t, http.StatusOK, code, "some files were accepted before the abort")
 	assert.LessOrEqual(t, resp.Accepted, 5)
+	assert.Equal(t, ErrMsgTooManyParts, resp.Results[len(resp.Results)-1].Error)
 
 	token, _ := e.createLink(map[string]string{"kind": "files", "machine": testAgentA, "root": RootKeyCode, "subdir": "cap", "max_file_mib": "1", "max_files": "1", "expiry_days": "1"})
 	var many []uploadFile
@@ -192,13 +195,16 @@ func TestStartupSweepsOrphanSpoolFilesAndPrunesSessions(t *testing.T) {
 	e := newTestRelay(t)
 	spool := e.cfg.Relay.SpoolDir
 	require.NoError(t, os.MkdirAll(spool, 0o700))
-	orphan := filepath.Join(spool, "orphan"+SpoolFileSuffix)
+	orphan := filepath.Join(spool, strings.Repeat("ab", 16)+SpoolFileSuffix)
 	require.NoError(t, os.WriteFile(orphan, []byte("junk"), 0o600))
+	other := filepath.Join(spool, "notes.txt") // not a spool name: must survive
+	require.NoError(t, os.WriteFile(other, []byte("mine"), 0o600))
 	e.start(RelayOptions{})
 	_, err := os.Stat(orphan)
 	assert.True(t, os.IsNotExist(err), "unreferenced spool file removed at startup")
+	assert.FileExists(t, other, "files that do not look like spool entries are never touched")
 	_, _ = e.ownerUpload(testAgentB, RootKeyCode, []uploadFile{{"keep", []byte("k")}})
-	assert.Len(t, spoolFiles(t, e), 1, "referenced files are kept")
+	assert.Len(t, spoolFiles(t, e), 2, "referenced files and foreign files are kept")
 
 	require.NoError(t, e.relay.Store().CreateSession("old", testOwner, e.clock.Now(), e.clock.Now().Add(time.Hour)))
 	e.clock.Advance(2 * time.Hour)
@@ -263,9 +269,9 @@ func TestSpoolCapEnforcedWhileStreamingUnderConcurrency(t *testing.T) {
 			full++
 		}
 	}
-	assert.GreaterOrEqual(t, ok, 1)
 	assert.LessOrEqual(t, ok, 2, "400 KiB files: at most two fit under a 1 MiB cap")
-	assert.GreaterOrEqual(t, full, uploaders-2, "the others get 507")
+	assert.Equal(t, uploaders, ok+full, "every upload either succeeded or got 507")
+	assert.GreaterOrEqual(t, full, uploaders-2, "the others get 507 (under contention all of them may)")
 	stored, _, err := e.relay.Store().SpoolStats(e.clock.Now())
 	require.NoError(t, err)
 	assert.LessOrEqual(t, stored, int64(capBytes), "stored ciphertext never exceeds the cap")
@@ -290,4 +296,129 @@ func TestSpoolCapReleasesShareSlot(t *testing.T) {
 	assert.Equal(t, 0, l.UsedFiles, "the reserved slot is given back")
 	assert.Equal(t, int64(0), l.UsedBytes)
 	assert.Empty(t, spoolFiles(t, e))
+}
+
+func rawConn(t *testing.T, e *testEnv) net.Conn {
+	t.Helper()
+	c, err := net.Dial("tcp", strings.TrimPrefix(e.srv.URL, "http://"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// closedWithin reports whether the server closes the connection within d.
+func closedWithin(c net.Conn, d time.Duration) bool {
+	_ = c.SetReadDeadline(time.Now().Add(d))
+	buf := make([]byte, 4096)
+	for {
+		if _, err := c.Read(buf); err != nil {
+			var ne net.Error
+			return !errors.As(err, &ne) || !ne.Timeout()
+		}
+	}
+}
+
+func TestUnauthenticatedAgentRequestsGetReadDeadline(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{ReadTimeout: 300 * time.Millisecond})
+	c := rawConn(t, e)
+	_, err := c.Write([]byte("POST /agent/v1/ack/x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\nAuthorization: Bearer nope\r\n\r\n"))
+	require.NoError(t, err)
+	assert.True(t, closedWithin(c, 3*time.Second), "a withheld body on an unauthenticated /agent/v1 POST is cut off")
+
+	// an authenticated work poll is NOT cut off by the short read deadline
+	req, _ := http.NewRequest(http.MethodGet, e.srv.URL+PathAgentWork+"?wait=1s", nil)
+	req.Header.Set(HeaderAuthorization, BearerPrefix+e.tokens[testAgentA])
+	start := time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.GreaterOrEqual(t, time.Since(start), 900*time.Millisecond)
+}
+
+func TestSlowDripUploadHitsAbsoluteCeiling(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{UploadCeiling: 500 * time.Millisecond})
+	c := rawConn(t, e)
+	hdr := "POST /uploads?target=" + testAgentA + "&root=" + RootKeyCode + " HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=zz\r\nContent-Length: 2000\r\nCookie: " + SessionCookieName + "=" + e.cookie.Value + "\r\n\r\n"
+	_, err := c.Write([]byte(hdr + "--zz\r\n"))
+	require.NoError(t, err)
+	done := make(chan bool, 1)
+	go func() { done <- closedWithin(c, 4*time.Second) }()
+	// drip one byte every 100 ms: the idle deadline (60 s) never fires, the ceiling must
+	for i := 0; i < 30; i++ {
+		if _, err := c.Write([]byte("-")); err != nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	assert.True(t, <-done, "the connection is closed once the absolute ceiling passes")
+}
+
+func TestAbortAfterAcceptedFilesIs200(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	files := []uploadFile{{"ok1", []byte("1")}, {"ok2", []byte("2")}}
+	for i := 0; i < MaxRefusedParts+5; i++ {
+		files = append(files, uploadFile{fmt.Sprintf("bad/%d", i), []byte("x")})
+	}
+	code, resp := e.ownerUpload(testAgentA, RootKeyCode, files)
+	assert.Equal(t, http.StatusOK, code, "accepted files are queued, so a retry must not be invited")
+	assert.Equal(t, 2, resp.Accepted)
+	assert.Equal(t, ErrMsgTooManyParts, resp.Results[len(resp.Results)-1].Error)
+}
+
+func TestAgentAuthFailureAuditIsBounded(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	for i := 0; i < 300; i++ {
+		req, _ := http.NewRequest(http.MethodGet, e.srv.URL+PathAgentWork+"?wait=0s", nil)
+		req.Header.Set(HeaderAuthorization, "Bearer wrong")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+	}
+	n := strings.Count(e.auditText(), AuditActionAgentAuthFail)
+	assert.Less(t, n, 30, "a flood of failures writes a bounded number of audit lines")
+	assert.Greater(t, n, 0)
+}
+
+func TestSpoolDirConfigGuard(t *testing.T) {
+	e := newTestRelay(t)
+	e.cfg.Relay.SpoolDir = e.cfg.Relay.StateDir
+	assert.ErrorContains(t, e.cfg.Relay.resolve(), ErrMsgConfigSpoolDir)
+	e.cfg.Relay.SpoolDir = filepath.Dir(e.cfg.Relay.StateDir) // contains the state dir, hence the DB
+	assert.ErrorContains(t, e.cfg.Relay.resolve(), ErrMsgConfigSpoolDir)
+	e.cfg.Relay.SpoolDir = filepath.Join(e.cfg.Relay.StateDir, "spool")
+	e.cfg.Relay.AuditLogPath = filepath.Join(e.cfg.Relay.SpoolDir, "audit.jsonl")
+	assert.ErrorContains(t, e.cfg.Relay.resolve(), ErrMsgConfigSpoolDir)
+}
+
+func TestAuditReopenIsRaceFreeAndLosesNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	al, err := NewAuditLogger(path, testLogger())
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	const writers, each = 4, 200
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				al.Log(AuditEntry{Action: AuditActionUpload, Path: "p", Success: true})
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 50; i++ {
+			require.NoError(t, al.Reopen())
+		}
+	}()
+	wg.Wait()
+	require.NoError(t, al.Close())
+	raw, _ := os.ReadFile(path)
+	assert.Equal(t, writers*each, strings.Count(string(raw), "\n"), "no entry lost across reopen")
 }

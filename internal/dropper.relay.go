@@ -11,9 +11,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,26 +26,30 @@ import (
 
 // Relay is the dropper relay server: owner UI, share pages and the agent API.
 type Relay struct {
-	cfg      *Config
-	logger   *slog.Logger
-	store    *Store
-	spool    *Spool
-	audit    *AuditLogger
-	oidc     *OIDCAuth
-	ts       *TemplateSet
-	shareRL  *RateLimiter
-	authRL   *RateLimiter
-	agentRL  *RateLimiter
-	router   *chi.Mux
-	srv      *http.Server
-	now      func() time.Time
-	workTick time.Duration
+	cfg           *Config
+	logger        *slog.Logger
+	store         *Store
+	spool         *Spool
+	audit         *AuditLogger
+	oidc          *OIDCAuth
+	ts            *TemplateSet
+	shareRL       *RateLimiter
+	authRL        *RateLimiter
+	agentRL       *RateLimiter
+	router        *chi.Mux
+	srv           *http.Server
+	now           func() time.Time
+	workTick      time.Duration
+	readTimeout   time.Duration
+	uploadIdle    time.Duration
+	uploadCeiling time.Duration
 
-	msrv     *http.Server
-	gate     spoolGate
-	stopOnce sync.Once
-	stop     chan struct{}
-	wg       sync.WaitGroup
+	msrv       *http.Server
+	gate       spoolGate
+	authDenied atomic.Int64
+	stopOnce   sync.Once
+	stop       chan struct{}
+	wg         sync.WaitGroup
 }
 
 // RelayOptions allows tests to inject collaborators.
@@ -51,6 +57,8 @@ type RelayOptions struct {
 	OIDC     *OIDCAuth
 	Now      func() time.Time
 	WorkTick time.Duration
+	// ReadTimeout, UploadIdle and UploadCeiling override the defaults (tests).
+	ReadTimeout, UploadIdle, UploadCeiling time.Duration
 }
 
 // NewRelay wires the relay: state, spool, audit, templates, routes and middleware.
@@ -89,6 +97,16 @@ func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts
 	if rl.now == nil {
 		rl.now = time.Now
 	}
+	rl.readTimeout, rl.uploadIdle, rl.uploadCeiling = opts.ReadTimeout, opts.UploadIdle, opts.UploadCeiling
+	if rl.readTimeout <= 0 {
+		rl.readTimeout = RequestReadTimeout
+	}
+	if rl.uploadIdle <= 0 {
+		rl.uploadIdle = UploadIdleTimeout
+	}
+	if rl.uploadCeiling <= 0 {
+		rl.uploadCeiling = UploadCeilingMin
+	}
 	if rl.workTick <= 0 {
 		rl.workTick = WorkPollTick
 	}
@@ -112,7 +130,7 @@ func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts
 
 func (rl *Relay) buildRouter(staticFS fs.FS) error {
 	r := chi.NewRouter()
-	r.Use(readDeadlines)
+	r.Use(rl.readDeadlines)
 	r.Use(chiMiddleware.Recoverer)
 	r.Use(chiMiddleware.RequestID)
 	r.Use(trustedRealIP(rl.cfg.Relay.trustedNets))
@@ -351,7 +369,9 @@ func (rl *Relay) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // ReopenAudit reopens the audit log (SIGHUP, logrotate-friendly).
 func (rl *Relay) ReopenAudit() error { return rl.audit.Reopen() }
 
-// sweepOrphanSpool removes spool files no store row references (crash leftovers).
+var spoolNameRE = regexp.MustCompile(`^[0-9a-f]{32}\.age$`)
+
+// sweepOrphanSpool removes (only files named like spool entries) spool files no store row references (crash leftovers).
 // It runs before the server accepts traffic, so no upload is in flight.
 func (rl *Relay) sweepOrphanSpool() {
 	refs, err := rl.store.SpoolRefs()
@@ -364,7 +384,7 @@ func (rl *Relay) sweepOrphanSpool() {
 		return
 	}
 	for _, e := range entries {
-		if !e.IsDir() && !refs[e.Name()] {
+		if !e.IsDir() && spoolNameRE.MatchString(e.Name()) && !refs[e.Name()] {
 			rl.spool.Remove(e.Name())
 			rl.audit.Log(AuditEntry{Action: AuditActionSpoolPurge, Path: e.Name(), Error: ErrMsgOrphanSpool, Success: true})
 		}
@@ -387,17 +407,26 @@ func (rl *Relay) respondSpoolFull(w http.ResponseWriter) {
 	RespondError(w, http.StatusInsufficientStorage, ErrCodeInternal, ErrMsgSpoolFull)
 }
 
-// idleBody extends the read deadline on every Read, so a slow-drip client is cut off
-// after UploadIdleTimeout without a total cap on legitimately large uploads.
+// idleBody extends the read deadline on every Read (idle cut-off) but never beyond an
+// absolute per-request ceiling, so a slow drip cannot hold a connection forever.
 type idleBody struct {
-	rc   *http.ResponseController
-	body io.ReadCloser
+	rc       *http.ResponseController
+	body     io.ReadCloser
+	idle     time.Duration
+	absolute time.Time
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
-	_ = b.rc.SetReadDeadline(time.Now().Add(UploadIdleTimeout))
+	d := time.Now().Add(b.idle)
+	if d.After(b.absolute) {
+		d = b.absolute
+	}
+	_ = b.rc.SetReadDeadline(d)
 	n, err := b.body.Read(p)
-	if err != nil {
+	if errors.Is(err, io.EOF) {
+		// body complete: the rest of the handler must not be cut off by a stale deadline.
+		// On any OTHER error the (expired) deadline stays, so the server's post-handler
+		// body discard cannot block on a stalled client.
 		_ = b.rc.SetReadDeadline(time.Time{})
 	}
 	return n, err
@@ -405,20 +434,29 @@ func (b *idleBody) Read(p []byte) (int, error) {
 
 func (b *idleBody) Close() error { return b.body.Close() }
 
-// readDeadlines bounds how long a client may take to deliver a request: uploads get a
-// per-read idle deadline, other routes a fixed deadline. The agent long-poll is exempt.
-func readDeadlines(next http.Handler) http.Handler {
+// uploadCeiling is the absolute time allowed for an upload body: at least the configured
+// minimum (10 min), or the declared size at a floor of 50 KiB/s, whichever is longer.
+func (rl *Relay) absoluteUploadDeadline(r *http.Request) time.Time {
+	total := rl.uploadCeiling
+	if r.ContentLength > 0 {
+		if need := time.Duration(r.ContentLength/UploadMinRate) * time.Second; need > total {
+			total = need
+		}
+	}
+	return time.Now().Add(total)
+}
+
+// readDeadlines bounds how long a client may take to deliver a request. Uploads get a
+// per-read idle deadline plus an absolute ceiling; EVERY other request, including every
+// /agent/v1 request before authentication, gets a fixed deadline. Only an authenticated
+// agent GET (work long-poll, blob) clears it (see agentAuth).
+func (rl *Relay) readDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
-		switch {
-		case strings.HasPrefix(r.URL.Path, RouteAgentPrefix) && r.Method != http.MethodPost:
-			// long-poll GET: no deadline
-		case r.Method == http.MethodPost && (r.URL.Path == RouteUploads || strings.HasPrefix(r.URL.Path, RouteSharePrefix)):
-			r.Body = &idleBody{rc: rc, body: r.Body}
-		case strings.HasPrefix(r.URL.Path, RouteAgentPrefix):
-			// agent POSTs and blob GETs are bounded by the agent's own timeouts
-		default:
-			_ = rc.SetReadDeadline(time.Now().Add(RequestReadTimeout))
+		if r.Method == http.MethodPost && (r.URL.Path == RouteUploads || strings.HasPrefix(r.URL.Path, RouteSharePrefix)) {
+			r.Body = &idleBody{rc: rc, body: r.Body, idle: rl.uploadIdle, absolute: rl.absoluteUploadDeadline(r)}
+		} else {
+			_ = rc.SetReadDeadline(time.Now().Add(rl.readTimeout))
 		}
 		next.ServeHTTP(w, r)
 	})

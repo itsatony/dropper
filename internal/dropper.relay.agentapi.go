@@ -43,13 +43,22 @@ func (rl *Relay) agentAuth(next http.Handler) http.Handler {
 			rl.agentAuthFailed(w, r)
 			return
 		}
+		if r.Method == http.MethodGet {
+			// authenticated long-poll / blob stream: no read deadline
+			_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxAgent, matched)))
 	})
 }
 
 func (rl *Relay) agentAuthFailed(w http.ResponseWriter, r *http.Request) {
-	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionAgentAuthFail, Error: ErrMsgAgentTokenInvalid})
-	if !rl.agentRL.Allow(clientIP(r)) {
+	if rl.agentRL.Allow(clientIP(r)) {
+		rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionAgentAuthFail, Error: ErrMsgAgentTokenInvalid})
+	} else {
+		// limited: audit only every AuditSampleEvery-th denial so a flood cannot fill the log
+		if n := rl.authDenied.Add(1); n == 1 || n%AuditSampleEvery == 0 {
+			rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionAgentAuthFail, Error: ErrMsgRateLimited})
+		}
 		RespondError(w, http.StatusTooManyRequests, ErrCodeTooManyReqs, ErrMsgRateLimited)
 		return
 	}

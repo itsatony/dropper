@@ -41,6 +41,8 @@ drop-zone server, the pre-shared-secret login and the browse/rename UI are gone.
 - SIGHUP reopens the audit log; startup orphan-spool sweep; periodic session pruning; ack status whitelist
 - `install-agent.sh` validates inputs, writes config with printf, creates the identity before the token; unit sandboxed with `ProtectSystem=strict`
 
+- Every `/agent/v1` request has a read deadline until an authenticated GET; uploads have an absolute ceiling; audit reopen swaps the new handle in before closing the old one (race-free); orphan sweep limited to spool-named files; `spool_dir` guarded; abort after accepted files answers 200
+
 ### Changed
 - Configuration moved from `dropper:` to `relay:` / `agent:` sections; secrets only via files or environment
 - Request logs carry the route pattern instead of the raw path (share tokens never reach logs)
