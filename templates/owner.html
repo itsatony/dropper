@@ -1,0 +1,118 @@
+{{define "content"}}
+<header class="app-header">
+  <h1 class="app-title">dropper</h1>
+  <nav class="app-nav">
+    <span class="owner-email">{{.Owner}}</span>
+    <form method="POST" action="/logout" class="logout-form">
+      <button type="submit" class="btn btn-logout">Logout</button>
+    </form>
+  </nav>
+</header>
+
+<main class="main-content" hx-boost="true">
+  {{if .Banner}}<p class="banner banner-ok" role="status">{{.Banner}}</p>{{end}}
+  {{if .Error}}<p class="banner banner-error" role="alert">{{.Error}}</p>{{end}}
+  {{if .NewLinkURL}}
+  <section class="card new-link">
+    <h2>New link created</h2>
+    <p>Copy it now; it is shown only once (the relay stores only its hash).</p>
+    <input class="link-url" type="text" readonly value="{{.NewLinkURL}}" aria-label="New share link URL">
+  </section>
+  {{end}}
+  {{if .SpoolWarn}}<p class="banner banner-error" role="alert">{{.SpoolWarn}}</p>{{end}}
+
+  <section class="card">
+    <h2>Upload</h2>
+    <div class="upload-controls">
+      <label>Machine
+        <select id="target-select" aria-label="Target machine">
+          {{range .Agents}}<option value="{{.Name}}">{{if .Label}}{{.Label}}{{else}}{{.Name}}{{end}} ({{.Name}}) - {{if .Online}}online{{else}}offline, last seen {{.LastSeen}}{{end}}</option>{{end}}
+        </select>
+      </label>
+      <label>Folder
+        <select id="root-select" aria-label="Target root">
+          {{range .Roots}}<option value="{{.Key}}">{{.Label}}</option>{{end}}
+        </select>
+      </label>
+    </div>
+    <div class="dropzone" id="dropzone" role="region" aria-label="File upload area" data-upload-url="/uploads">
+      <p class="dropzone-text">Drag files here, paste from the clipboard, or choose files</p>
+      <label class="dropzone-fallback">
+        <input type="file" id="file-input" multiple class="dropzone-input" aria-label="Choose files to upload">
+        <span class="btn btn-secondary">Choose files</span>
+      </label>
+      <div class="upload-progress" id="upload-progress" hidden><div class="upload-progress-fill" id="upload-progress-fill"></div></div>
+      <ul id="upload-results" class="results"></ul>
+    </div>
+    <p class="hint">Each upload goes into its own new folder. Names are kept exactly; a file with an unusable name is refused, never renamed.</p>
+  </section>
+
+  <section class="card">
+    <h2>Recent uploads (deletable for {{.DeleteWindow}})</h2>
+    {{if .Batches}}
+    <table class="table">
+      <thead><tr><th>Folder</th><th>Machine</th><th>Files</th><th>Size</th><th>State</th><th></th></tr></thead>
+      <tbody>
+      {{range .Batches}}
+      <tr>
+        <td><code>{{rootLabel .Root}}/{{.Subdir}}</code> <small>{{.Kind}}</small></td>
+        <td>{{.Target}}</td>
+        <td>{{.Files}}</td>
+        <td>{{formatSize .Bytes}}</td>
+        <td>{{.Delivered}} delivered, {{.Spooled}} waiting{{if .Failed}}, {{.Failed}} failed{{end}}</td>
+        <td>{{if .Deletable}}
+          <form method="POST" action="{{batchURL .ID}}" hx-confirm="Delete this upload from {{.Target}}?">
+            <button type="submit" class="btn btn-small">Delete</button>
+          </form>{{else}}{{.State}}{{end}}</td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{else}}<p class="empty">Nothing uploaded in the last {{.DeleteWindow}}.</p>{{end}}
+  </section>
+
+  <section class="card">
+    <h2>Share links</h2>
+    <form method="POST" action="/links" class="link-form">
+      <label>Kind
+        <select name="kind"><option value="files">files</option><option value="text">text</option></select>
+      </label>
+      <label>Machine
+        <select name="machine">{{range .Agents}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select>
+      </label>
+      <label>Folder
+        <select name="root">{{range .Roots}}<option value="{{.Key}}">{{.Label}}</option>{{end}}</select>
+      </label>
+      <label>Subfolder <input name="subdir" required maxlength="255" placeholder="for-alice"></label>
+      <label>Label <input name="label" maxlength="200" placeholder="shown on the page"></label>
+      <label>Max file size (MiB) <input name="max_file_mib" type="number" min="1" value="100"></label>
+      <label>Max files <input name="max_files" type="number" min="1" value="10"></label>
+      <label>Max total (MiB, 0 = none) <input name="max_total_mib" type="number" min="0" value="0"></label>
+      <label>Max text (KiB) <input name="max_text_kib" type="number" min="1" value="64"></label>
+      <label>Max submissions <input name="max_submissions" type="number" min="1" value="1"></label>
+      <label>Expires in days (max 30) <input name="expiry_days" type="number" min="1" max="30" value="7"></label>
+      <button type="submit" class="btn btn-primary">Create link</button>
+    </form>
+    {{if .Links}}
+    <table class="table">
+      <thead><tr><th>Label</th><th>Kind</th><th>Target</th><th>Left</th><th>Expires</th><th></th></tr></thead>
+      <tbody>
+      {{range .Links}}
+      <tr>
+        <td>{{if .Label}}{{.Label}}{{else}}<em>(no label)</em>{{end}}</td>
+        <td>{{.Kind}}</td>
+        <td>{{.Target}}:{{rootLabel .Root}}/{{.Subdir}}</td>
+        <td>{{.Remaining}}{{if eq .Kind "files"}} files{{else}} submissions{{end}}</td>
+        <td>{{formatTime .ExpiresAt}}{{if .Revoked}} (revoked){{end}}</td>
+        <td>{{if not .Revoked}}
+          <form method="POST" action="/links/{{.ID}}/revoke" hx-confirm="Revoke this link?">
+            <button type="submit" class="btn btn-small">Revoke</button>
+          </form>{{end}}</td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{end}}
+  </section>
+</main>
+{{end}}

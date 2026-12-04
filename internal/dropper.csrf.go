@@ -47,7 +47,7 @@ func CSRFMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 
 				logger.Warn(LogMsgCSRFRejected,
 					LogFieldOrigin, origin,
-					LogFieldExpectedHost, expectedHost,
+					LogFieldExpected, expectedHost,
 					LogFieldIP, clientIP(r),
 				)
 				de := NewCSRFError()
@@ -64,7 +64,7 @@ func CSRFMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 
 			logger.Warn(LogMsgCSRFRejected,
 				LogFieldReferer, referer,
-				LogFieldExpectedHost, expectedHost,
+				LogFieldExpected, expectedHost,
 				LogFieldIP, clientIP(r),
 			)
 			de := NewCSRFError()

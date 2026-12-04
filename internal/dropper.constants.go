@@ -5,477 +5,397 @@ import (
 	"time"
 )
 
+// All constants of dropper live in this file. No magic literals elsewhere.
+
 // --- Service identity ---
 
 const (
-	ServiceName = "dropper"
+	ServiceName      = "dropper"
+	ModeRelay        = "relay"
+	ModeAgent        = "agent"
+	ModeOpen         = "open"
+	ModeKeygen       = "keygen"
+	KeygenUsage      = "usage: dropper keygen <identity-file>   (prints only the public recipient)\n"
+	KeygenFileFormat = "# public key: %s\n%s\n"
+	ModeVersion      = "version"
+	UsageFormat      = "usage: dropper <relay|agent|open|keygen|version> [flags]\n"
+	FatalFormat      = "fatal: %v\n"
+	FlagConfigName   = "config"
+	FlagConfigUsage  = "path to config file"
+	EnvPrefix        = "DROPPER"
 )
 
-// --- Environment variable prefix ---
+// --- Config file ---
 
 const (
-	EnvPrefix = "DROPPER"
-)
-
-// --- Config keys (viper binding) ---
-
-const (
-	ConfigKeyListenPort        = "dropper.listen_port"
-	ConfigKeySessionTTL        = "dropper.session_ttl"
-	ConfigKeyRateLimitLogin    = "dropper.rate_limit_login"
-	ConfigKeyRootDir           = "dropper.root_dir"
-	ConfigKeyReadonly          = "dropper.readonly"
-	ConfigKeyMaxUploadBytes    = "dropper.max_upload_bytes"
-	ConfigKeyAllowedExtensions = "dropper.allowed_extensions"
-	ConfigKeyAuditLogPath      = "dropper.audit_log_path"
-	ConfigKeyLoggingLevel      = "dropper.logging.level"
-	ConfigKeyLoggingFormat     = "dropper.logging.format"
-	ConfigKeyLoggingOutput     = "dropper.logging.output"
-	ConfigKeyLoggingNoLogPaths = "dropper.logging.no_log_paths"
-)
-
-// ConfigKeySecret is the viper key for the auth secret.
-const ConfigKeySecret = "dropper." + "secret"
-
-// --- Environment variable names ---
-
-const (
-	EnvListenPort        = "DROPPER_LISTEN_PORT"
-	EnvSessionTTL        = "DROPPER_SESSION_TTL"
-	EnvRateLimitLogin    = "DROPPER_RATE_LIMIT_LOGIN"
-	EnvRootDir           = "DROPPER_ROOT_DIR"
-	EnvReadonly          = "DROPPER_READONLY"
-	EnvMaxUploadBytes    = "DROPPER_MAX_UPLOAD_BYTES"
-	EnvAllowedExts       = "DROPPER_ALLOWED_EXTENSIONS"
-	EnvAuditLogPath      = "DROPPER_AUDIT_LOG_PATH"
-	EnvLoggingLevel      = "DROPPER_LOGGING_LEVEL"
-	EnvLoggingFormat     = "DROPPER_LOGGING_FORMAT"
-	EnvLoggingOutput     = "DROPPER_LOGGING_OUTPUT"
-	EnvLoggingNoLogPaths = "DROPPER_LOGGING_NO_LOG_PATHS"
-)
-
-// EnvSecret is the environment variable name for the auth secret.
-const EnvSecret = EnvPrefix + "_SECRET"
-
-// --- Config file search paths ---
-
-const (
-	DefaultConfigName     = "dropper"
 	ConfigFileType        = "yaml"
 	ConfigSearchPathLocal = "./configs"
 	ConfigSearchPathEtc   = "/etc/dropper"
+	ConfigNameRelay       = "relay"
+	ConfigNameAgent       = "agent"
+	AgentConfigRelDir     = ".config/dropper"
 )
 
-// --- CLI flags ---
+// --- Relay config keys (viper) ---
 
 const (
-	FlagConfigName  = "config"
-	FlagConfigUsage = "path to config file"
+	ConfigKeyRelayListenPort       = "relay.listen_port"
+	ConfigKeyRelayPublicURL        = "relay.public_url"
+	ConfigKeyRelayStateDir         = "relay.state_dir"
+	ConfigKeyRelayAuditLogPath     = "relay.audit_log_path"
+	ConfigKeyRelayMaxUploadBytes   = "relay.max_upload_bytes"
+	ConfigKeyRelayMaxBatchBytes    = "relay.max_batch_bytes"
+	ConfigKeyRelayDeleteWindow     = "relay.delete_window"
+	ConfigKeyRelaySpoolTTL         = "relay.spool_ttl"
+	ConfigKeyRelayRateLimitShare   = "relay.rate_limit_share"
+	ConfigKeyRelaySessionKey       = "relay.session_key"
+	ConfigKeyRelayCookieSecure     = "relay.cookie_secure"
+	ConfigKeyRelayTextRecipient    = "relay.text_recipient"
+	ConfigKeyRelayOIDCIssuer       = "relay.oidc.issuer_url"
+	ConfigKeyRelayOIDCClientID     = "relay.oidc.client_id"
+	ConfigKeyRelayOIDCSecret       = "relay.oidc.client_secret"
+	ConfigKeyRelayOIDCRedirectURL  = "relay.oidc.redirect_url"
+	ConfigKeyRelayOIDCOwnerEmail   = "relay.oidc.owner_email"
+	ConfigKeyRelayOIDCRequiredRole = "relay.oidc.required_realm_role"
+	ConfigKeyRelayLoggingLevel     = "relay.logging.level"
+	ConfigKeyRelayLoggingFormat    = "relay.logging.format"
+	ConfigKeyRelayLoggingOutput    = "relay.logging.output"
 )
 
-// --- Default config values ---
+// --- Relay env bindings (secrets and a few operational overrides) ---
 
 const (
-	DefaultListenPort     = 8080
-	DefaultSessionTTL     = "24h"
-	DefaultRateLimitLogin = 5
-	DefaultRootDir        = "./data"
-	DefaultMaxUploadBytes = 104857600 // 100 MB
-	DefaultAuditLogPath   = "dropper_audit.log"
-	DefaultLogLevel       = "info"
-	DefaultLogFormat      = "json"
-	DefaultLogOutput      = "stdout"
-	DefaultReadonly       = false
+	EnvRelayListenPort      = "DROPPER_RELAY_LISTEN_PORT"
+	EnvRelaySessionKey      = "DROPPER_RELAY_SESSION_KEY"
+	EnvRelayOIDCSecret      = "DROPPER_RELAY_OIDC_CLIENT_SECRET"
+	EnvRelayLoggingLevel    = "DROPPER_RELAY_LOGGING_LEVEL"
+	EnvRelayLoggingFormat   = "DROPPER_RELAY_LOGGING_FORMAT"
+	EnvRelayStateDir        = "DROPPER_RELAY_STATE_DIR"
+	EnvRelayPublicURL       = "DROPPER_RELAY_PUBLIC_URL"
+	EnvRelayAuditLogPath    = "DROPPER_RELAY_AUDIT_LOG_PATH"
+	EnvRelayTextRecipient   = "DROPPER_RELAY_TEXT_RECIPIENT"
+	EnvRelayOIDCIssuer      = "DROPPER_RELAY_OIDC_ISSUER_URL"
+	EnvRelayOIDCClientID    = "DROPPER_RELAY_OIDC_CLIENT_ID"
+	EnvRelayOIDCRedirectURL = "DROPPER_RELAY_OIDC_REDIRECT_URL"
+	EnvRelayOIDCOwnerEmail  = "DROPPER_RELAY_OIDC_OWNER_EMAIL"
+)
+
+// --- Relay defaults ---
+
+const (
+	DefaultListenPort         = 8080
+	DefaultStateDir           = "/var/lib/dropper"
+	DefaultSpoolSubdir        = "spool"
+	DefaultDBFile             = "dropper.db"
+	DefaultAuditLogName       = "audit.jsonl"
+	DefaultMaxUploadBytes     = int64(2) << 30
+	DefaultMaxBatchBytes      = int64(16) << 30
+	DefaultDeleteWindow       = "24h"
+	DefaultSpoolTTL           = "168h"
+	DefaultRateLimitShare     = 30
+	DefaultCookieSecure       = true
+	DefaultRequiredRealmRole  = "dropper-owner"
+	DefaultLogLevel           = "info"
+	DefaultLogFormat          = "json"
+	DefaultLogOutput          = "stdout"
+	DefaultLinkExpiry         = 7 * 24 * time.Hour
+	MaxLinkExpiry             = 30 * 24 * time.Hour
+	DefaultLinkMaxFiles       = 10
+	DefaultLinkMaxFileBytes   = int64(100) << 20
+	DefaultTextMaxLen         = 64 * 1024
+	MaxTextLenCeiling         = 1024 * 1024
+	DefaultTextMaxSubmissions = 1
+	MaxFormBytes              = 64 * 1024
+	MaxMultipartOverhead      = int64(1) << 20
+	TextFormExpansion         = 4
+	MaxLabelLen               = 200
+	MaxLinkFilesCeiling       = 10000
+	MinSessionKeyBytes        = 32
+	AgentOnlineThreshold      = 90 * time.Second
+	SpoolOldestWarnAge        = 24 * time.Hour
 )
 
 // --- Server timeouts ---
 
 const (
-	DefaultReadTimeout     = 30 * time.Second
-	DefaultWriteTimeout    = 60 * time.Second
-	DefaultIdleTimeout     = 120 * time.Second
-	DefaultShutdownTimeout = 15 * time.Second
+	DefaultReadHeaderTimeout = 15 * time.Second
+	DefaultIdleTimeout       = 120 * time.Second
+	DefaultShutdownTimeout   = 15 * time.Second
+	OIDCHTTPTimeout          = 15 * time.Second
+	PurgeInterval            = 10 * time.Minute
 )
 
-// --- Route paths ---
+// --- Routes ---
 
 const (
-	RouteHealthz       = "/healthz"
-	RouteVersion       = "/version"
-	RouteMetrics       = "/metrics"
-	RouteStatic        = "/static/*"
-	RouteLogin         = "/login"
-	RouteLogout        = "/logout"
-	RouteRoot          = "/"
-	RouteFiles         = "/files"
-	RouteFilesDownload = "/files/download"
-	RouteFilesUpload   = "/files/upload"
-	RouteFilesMkdir    = "/files/mkdir"
+	RouteHealthz        = "/healthz"
+	RouteVersion        = "/version"
+	RouteMetrics        = "/metrics"
+	RouteStatic         = "/static/*"
+	RouteLogin          = "/login"
+	RouteOIDCCallback   = "/oidc/callback"
+	RouteLogout         = "/logout"
+	RouteRoot           = "/"
+	RouteUploads        = "/uploads"
+	RouteBatchDelete    = "/batches/{id}/delete"
+	RouteBatchDeleteFmt = "/batches/%s/delete"
+	RouteLinks          = "/links"
+	RouteLinkRevoke     = "/links/{id}/revoke"
+	RouteShare          = "/s/{token}"
+	RouteSharePrefix    = "/s/"
+	RouteAgentPrefix    = "/agent/v1"
+	RouteAgentWork      = "/work"
+	RouteAgentBlob      = "/blob/{id}"
+	RouteAgentAck       = "/ack/{id}"
+	RouteAgentHeartbeat = "/heartbeat"
+	PathAgentWork       = "/agent/v1/work"
+	PathAgentBlob       = "/agent/v1/blob/"
+	PathAgentAck        = "/agent/v1/ack/"
+	PathAgentHeartbeat  = "/agent/v1/heartbeat"
+	URLParamID          = "id"
+	URLParamToken       = "token"
+	StaticFSPrefix      = "static"
+	StaticURLPrefix     = "/static/"
 )
 
-// --- Query parameter names ---
+// --- Query and form field names ---
 
 const (
-	QueryParamPath      = "path"
-	QueryParamSortBy    = "sort"
-	QueryParamSortOrder = "order"
-	QueryParamName      = "name"
-	QueryParamClipboard = "clipboard"
+	QueryParamTarget = "target"
+	QueryParamRoot   = "root"
+	QueryParamWait   = "wait"
+	FormFieldFiles   = "files"
+	FormFieldText    = "text"
+	FormFieldKind    = "kind"
+	FormFieldMachine = "machine"
+	FormFieldRoot    = "root"
+	FormFieldSubdir  = "subdir"
+	FormFieldLabel   = "label"
+	FormFieldMaxSize = "max_file_mib"
+	FormFieldMaxCnt  = "max_files"
+	FormFieldMaxTot  = "max_total_mib"
+	FormFieldMaxText = "max_text_kib"
+	FormFieldMaxSubm = "max_submissions"
+	FormFieldExpiry  = "expiry_days"
+	BytesPerMiB      = int64(1) << 20
+	BytesPerKiB      = int64(1) << 10
+	HoursPerDay      = 24
 )
 
-// --- Default query values ---
+// --- Roots (relay sends only the key; the agent maps key -> directory) ---
 
 const (
-	DefaultBrowsePath = "."
+	RootKeyCode     = "code"
+	RootKeyTmp      = "tmp"
+	RootLabelCode   = "~/code/uploads"
+	RootLabelTmp    = "/tmp/uploads"
+	DefaultRootCode = "~/code/uploads"
+	DefaultRootTmp  = "/tmp/uploads"
+	HomePrefix      = "~/"
+	HomeOnly        = "~"
 )
 
-// --- Static file serving ---
+// --- Names (filename rule) ---
 
 const (
-	StaticFSPrefix  = "static"
-	StaticURLPrefix = "/static/"
+	NameMaxBytes       = 255
+	BatchIDTimeFormat  = "20060102-150405"
+	BatchIDSuffixBytes = 3 // 3 random bytes -> 5 base32 chars, truncated to BatchIDSuffixChars
+	BatchIDSuffixChars = 4
+	TextFileSuffix     = ".txt.age"
+	TextNameSeparator  = "-"
+	TempFilePrefix     = ".dropper-tmp-"
+	TempFileRandBytes  = 8
+	RandomIDBytes      = 16
+	TokenBytes         = 32
+	NameDot            = "."
+	NameDotDot         = ".."
+	ShareBatchPrefix   = "link-"
 )
 
-// --- HTTP headers ---
+// --- Spool ---
 
 const (
-	HeaderContentType        = "Content-Type"
-	HeaderContentDisposition = "Content-Disposition"
-	HeaderXContentTypeOpts   = "X-Content-Type-Options"
-	HeaderXFrameOptions      = "X-Frame-Options"
-	HeaderCSP                = "Content-Security-Policy"
-	HeaderReferrerPolicy     = "Referrer-Policy"
-	HeaderPermissionsPolicy  = "Permissions-Policy"
-	HeaderXPermittedCDP      = "X-Permitted-Cross-Domain-Policies"
-	HeaderOrigin             = "Origin"
-	HeaderReferer            = "Referer"
+	SpoolFileSuffix = ".age"
 )
 
-// --- Header values ---
+// --- Statuses ---
 
 const (
-	ContentTypeJSON = "application/json"
-	ContentTypeHTML = "text/html; charset=utf-8"
-	ValueNoSniff    = "nosniff"
-	ValueFrameDeny  = "DENY"
-	// ValueCSPDefault includes 'unsafe-inline' for style-src because the disk usage bar
-	// and upload progress bar require dynamic inline style="width: X%" attributes.
-	// This is acceptable: default-src 'self' blocks loading external resources, limiting
-	// CSS injection attack vectors to cosmetic changes only.
-	ValueCSPDefault          = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
-	ContentDispositionFormat = `attachment; filename="%s"`
-	QueryParamClipboardTrue  = "true"
-	ValueReferrerPolicy      = "strict-origin-when-cross-origin"
-	ValuePermissionsPolicy   = "camera=(), microphone=(), geolocation=()"
-	ValueXPermittedCDP       = "none"
+	FileStatusSpooled   = "spooled"
+	FileStatusDelivered = "delivered"
+	FileStatusFailed    = "failed"
+	FileStatusDeleted   = "deleted"
+	FileStatusExpired   = "expired"
+
+	CmdKindDeliver = "deliver"
+	CmdKindDelete  = "delete"
+
+	CmdStatusPending = "pending"
+	CmdStatusSent    = "sent"
+	CmdStatusDone    = "done"
+	CmdStatusFailed  = "failed"
+	CmdStatusDropped = "dropped"
+
+	AckStatusOK             = "ok"
+	AckStatusExists         = "exists"
+	AckStatusForeignContent = "foreign_content"
+	AckStatusUnknownBatch   = "unknown_batch"
+	AckStatusRejected       = "rejected"
+	AckStatusError          = "error"
+	AckStatusShaMismatch    = "sha_mismatch"
+
+	BatchKindOwner = "owner"
+	BatchKindShare = "share"
+	BatchKindText  = "text"
+
+	LinkKindFiles = "files"
+	LinkKindText  = "text"
+
+	BatchStateActive  = "active"
+	BatchStateDeleted = "deleted"
 )
 
-// --- Log messages ---
+// --- Auth, session, cookies ---
 
 const (
-	LogMsgStarting         = "starting dropper"
-	LogMsgServerListening  = "http server listening"
-	LogMsgShutdownSignal   = "received shutdown signal"
-	LogMsgShutdownStarted  = "graceful shutdown started"
-	LogMsgShutdownComplete = "dropper shutdown complete"
-	LogMsgConfigLoaded     = "configuration loaded"
+	SessionCookieName   = "dropper_session"
+	FlowCookieName      = "dropper_oidc_flow"
+	SessionMaxAge       = 12 * time.Hour
+	FlowMaxAge          = 10 * time.Minute
+	CookiePath          = "/"
+	CookieDeleteMaxAge  = -1
+	SessionSigSeparator = "."
+	OIDCScopeEmail      = "email"
+	OIDCScopeProfile    = "profile"
+	OIDCRandBytes       = 32
+	OIDCParamState      = "state"
+	OIDCParamCode       = "code"
+	OIDCParamError      = "error"
+	BearerPrefix        = "Bearer "
+	HeaderAuthorization = "Authorization"
+	HeaderCacheControl  = "Cache-Control"
+	ValueNoStore        = "no-store"
 )
 
-// --- Log field names ---
+// --- HTTP headers and values ---
 
 const (
-	LogFieldService   = "service"
-	LogFieldVersion   = "version"
-	LogFieldAddr      = "addr"
-	LogFieldSignal    = "signal"
-	LogFieldError     = "error"
-	LogFieldPort      = "port"
-	LogFieldRootDir   = "root_dir"
-	LogFieldReadonly  = "readonly"
-	LogFieldComponent = "component"
+	HeaderContentType       = "Content-Type"
+	HeaderContentLength     = "Content-Length"
+	HeaderXContentTypeOpts  = "X-Content-Type-Options"
+	HeaderXFrameOptions     = "X-Frame-Options"
+	HeaderCSP               = "Content-Security-Policy"
+	HeaderReferrerPolicy    = "Referrer-Policy"
+	HeaderPermissionsPolicy = "Permissions-Policy"
+	HeaderXPermittedCDP     = "X-Permitted-Cross-Domain-Policies"
+	HeaderOrigin            = "Origin"
+	HeaderReferer           = "Referer"
+	HeaderContentDisp       = "Content-Disposition"
+	HeaderAccept            = "Accept"
+	ContentTypeJSON         = "application/json"
+	ContentTypeHTML         = "text/html; charset=utf-8"
+	ContentTypeOctet        = "application/octet-stream"
+	ContentTypeForm         = "application/x-www-form-urlencoded"
+	ValueNoSniff            = "nosniff"
+	ValueFrameDeny          = "DENY"
+	ValueCSPDefault         = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+	ValueReferrerPolicy     = "no-referrer"
+	ValuePermissionsPolicy  = "camera=(), microphone=(), geolocation=()"
+	ValueXPermittedCDP      = "none"
+	DispositionFilenameKey  = "filename"
+	MultipartFormPrefix     = "multipart/"
 )
 
-// --- Log format values ---
+// --- Logging ---
 
 const (
 	LogFormatJSON    = "json"
 	LogFormatConsole = "console"
-)
-
-// --- Log output values ---
-
-const (
-	LogOutputStdout = "stdout"
-	LogOutputStderr = "stderr"
-)
-
-// --- Log level values ---
-
-const (
-	LogLevelDebug = "debug"
-	LogLevelInfo  = "info"
-	LogLevelWarn  = "warn"
-	LogLevelError = "error"
-)
-
-// --- Health check ---
-
-const (
-	HealthStatusOK = "ok"
-	DiskPercent100 = 100.0
-)
-
-// --- Disk usage HTMX response ---
-// These HTML fragments are rendered directly by HandleHealthz for HTMX requests
-// to avoid the infinite loop that would occur if we rendered the full diskusage
-// template block (which includes hx-trigger="load").
-
-const (
-	DiskUsageInnerHTMLFormat = `<div class="disk-usage-info">` +
-		`<span class="disk-usage-text">Disk: %s / %s (%s)</span>` +
-		`<div class="disk-bar" role="progressbar" aria-label="Disk usage" aria-valuenow="%.0f" aria-valuemin="0" aria-valuemax="100">` +
-		`<div class="disk-bar-fill" style="width: %.1f%%"></div>` +
-		`</div></div>`
-	DiskUsageUnavailableHTML = `<span class="disk-usage-error">Disk info unavailable</span>`
-)
-
-// --- Fatal output format ---
-
-const (
-	FatalFormat = "fatal: %v\n"
-)
-
-// --- Error messages ---
-
-const (
-	ErrMsgConfigLoad       = "failed to load configuration"
-	ErrMsgConfigValidation = "configuration validation failed"
-	ErrMsgServerStart      = "failed to start http server"
-	ErrMsgVersionInit      = "failed to initialize version"
-	ErrMsgStaticFSSub      = "failed to create static sub-fs"
-	ErrMsgJSONEncode       = "failed to encode json response"
-	ErrMsgDiskUsage        = "failed to get disk usage"
-	ErrMsgShutdownError    = "graceful shutdown error"
-)
-
-// --- Response error codes ---
-
-const (
-	ErrCodeInternal = "internal_error"
-)
-
-// --- Path limits ---
-
-const (
-	// MaxPathLength is the maximum byte length for a client-supplied path.
-	// Matches Linux PATH_MAX. Byte-based (not rune count) to align with OS limits.
-	MaxPathLength = 4096
-)
-
-// --- Filesystem error messages ---
-
-const (
-	ErrMsgPathTooLong     = "request path exceeds maximum length"
-	ErrMsgPathTraversal   = "path traversal denied"
-	ErrMsgPathResolution  = "failed to resolve path"
-	ErrMsgInvalidFilename = "invalid filename"
-	ErrMsgExtNotAllowed   = "file extension not allowed"
-	ErrMsgReadonlyMode    = "operation denied in readonly mode"
-	ErrMsgListDir         = "failed to list directory"
-	ErrMsgCreateDir       = "failed to create directory"
-	ErrMsgWriteFile       = "failed to write file"
-	ErrMsgTempFile        = "failed to create temp file"
-	ErrMsgRenameFile      = "failed to rename file into place"
-	ErrMsgNotFound        = "path not found"
-	ErrMsgNotDirectory    = "path is not a directory"
-	ErrMsgNotFile         = "path is not a file"
-	ErrMsgFileTooLarge    = "file exceeds maximum upload size"
-	ErrMsgFileExists      = "file already exists after collision retries"
-	ErrMsgMultipartParse  = "failed to parse multipart form"
-	ErrMsgNoFilesUploaded = "no files in upload request"
-	ErrMsgFileStat        = "failed to stat file"
-	ErrMsgBodyTooLarge    = "request body exceeds maximum size"
-	ErrMsgMissingParam    = "required parameter missing"
-	ErrMsgInternal        = "internal server error"
-	ErrMsgInvalidRelPath  = "invalid relative path in upload"
-	ErrMsgDirExists       = "directory already exists"
-)
-
-// --- Config validation error messages ---
-
-const (
-	ErrMsgRootDirNotExist     = "root_dir does not exist or is not a directory"
-	ErrMsgExtMissingDot       = "allowed_extensions entries must start with '.'"
-	ErrMsgAuditLogParentNoDir = "audit_log_path parent directory does not exist"
-)
-
-// --- Filesystem error codes ---
-
-const (
-	ErrCodePathTooLong     = "path_too_long"
-	ErrCodeForbidden       = "forbidden"
-	ErrCodeBadRequest      = "bad_request"
-	ErrCodeNotFound        = "not_found"
-	ErrCodeReadonly        = "readonly"
-	ErrCodeExtNotAllowed   = "extension_not_allowed"
-	ErrCodeFileTooLarge    = "file_too_large"
-	ErrCodePayloadTooLarge = "payload_too_large"
-	ErrCodeInvalidRelPath  = "invalid_relpath"
-	ErrCodeDirExists       = "directory_exists"
-)
-
-// --- Sort fields ---
-
-const (
-	SortByName       = "name"
-	SortByDate       = "date"
-	SortBySize       = "size"
-	SortOrderAsc     = "asc"
-	SortOrderDesc    = "desc"
-	DefaultSortField = SortByName
-	DefaultSortOrder = SortOrderAsc
-)
-
-// --- Filename sanitization ---
-
-const (
-	FilenameSanitizePattern = `[^a-zA-Z0-9_.\-]`
-	FilenameSanitizeReplace = '_'
-	FilenameMaxLength       = 255
-	FilenameFallback        = "_"
-	ClipboardFilenamePrefix = "clipboard"
-	ClipboardFilenameExt    = ".png"
-)
-
-// --- Timestamp format for collision resolution ---
-
-const (
-	CollisionTimestampFormat = "20060102-150405"
-	CollisionSeparator       = "_"
-	CollisionMaxRetries      = 10
-)
-
-// --- File permissions ---
-
-const (
-	DirPermissions  os.FileMode = 0755
-	FilePermissions os.FileMode = 0644
-)
-
-// --- Temp file pattern ---
-
-const (
-	TempFilePattern = "dropper-upload-*"
-)
-
-// --- Multipart upload ---
-
-const (
-	MaxMultipartMemory int64 = 32 << 20 // 32 MB in-memory before disk buffering
-)
-
-// --- File size formatting ---
-
-const (
-	SizeUnitB  = "B"
-	SizeUnitKB = "KB"
-	SizeUnitMB = "MB"
-	SizeUnitGB = "GB"
-	SizeUnitTB = "TB"
-)
-
-const (
-	SizeKB int64 = 1024
-	SizeMB int64 = 1024 * 1024
-	SizeGB int64 = 1024 * 1024 * 1024
-	SizeTB int64 = 1024 * 1024 * 1024 * 1024
-)
-
-// --- File size format strings ---
-
-const (
-	SizeFormatBytes   = "%d %s"
-	SizeFormatDecimal = "%.1f %s"
-	PercentFormat     = "%.1f%%"
-)
-
-// --- Directory upload ---
-
-const (
-	RelPathSeparator = "/"
-	// MaxRelPathDepth limits the number of directory nesting levels in directory uploads.
-	// Prevents malicious clients from creating excessively deep directory trees.
-	MaxRelPathDepth = 32
-)
-
-// --- Directory upload error messages ---
-
-const (
-	ErrMsgRelPathTooDeep = "relative path exceeds maximum directory depth"
-)
-
-// --- Request logging ---
-
-const (
-	LogMsgRequestCompleted = "request completed"
-)
-
-// --- Request logging field names ---
-
-const (
+	LogOutputStdout  = "stdout"
+	LogLevelInfo     = "info"
+	LogOutputStderr  = "stderr"
+	LogLevelDebug    = "debug"
+	LogLevelWarn     = "warn"
+	LogLevelError    = "error"
+	LogFieldService  = "service"
+	LogFieldVersion  = "version"
+	LogFieldAddr     = "addr"
+	LogFieldError    = "error"
+	LogFieldPort     = "port"
 	LogFieldMethod   = "method"
 	LogFieldURLPath  = "url_path"
 	LogFieldStatus   = "status"
 	LogFieldDuration = "duration_ms"
+	LogFieldIP       = "client_ip"
+	LogFieldOrigin   = "origin"
+	LogFieldReferer  = "referer"
+	LogFieldExpected = "expected_host"
+	LogFieldAudit    = "audit_path"
+	LogFieldAgent    = "agent"
+	LogFieldBatch    = "batch"
+	LogFieldFileID   = "file_id"
+	LogFieldCommand  = "command"
+
+	LogMsgStarting          = "starting dropper"
+	LogMsgServerListening   = "http server listening"
+	LogMsgShutdownSignal    = "received shutdown signal"
+	LogMsgShutdownStarted   = "graceful shutdown started"
+	LogMsgShutdownComplete  = "dropper shutdown complete"
+	LogMsgRequestCompleted  = "request completed"
+	LogMsgCSRFRejected      = "CSRF origin validation failed"
+	LogMsgAuditStarted      = "audit log started"
+	LogMsgAuditDisabled     = "audit log disabled"
+	LogMsgAuditClosed       = "audit log closed"
+	LogMsgAuditReopened     = "audit log reopened"
+	LogMsgAuditWriteErr     = "failed to write audit entry"
+	LogMsgOwnerAdmitted     = "owner admitted"
+	LogMsgOwnerRefused      = "owner admission refused"
+	LogMsgOIDCFailed        = "oidc login failed"
+	LogMsgSpoolPurged       = "spool entry expired and purged"
+	LogMsgPurgeFailed       = "spool purge failed"
+	LogMsgAgentWorkFailed   = "agent work poll failed"
+	LogMsgAgentStarted      = "agent started"
+	LogMsgAgentCommandErr   = "agent command failed"
+	LogMsgAgentWritten      = "agent wrote file"
+	LogMsgAgentDeleted      = "agent deleted batch"
+	LogMsgAgentBackoff      = "agent backing off"
+	LogMsgUploadRejected    = "upload file rejected"
+	LogMsgInternalError     = "internal error"
+	LogMsgManifestCorrupt   = "manifest line skipped"
+	LogMsgDeliveryFailedAck = "delivery failed on agent"
 )
 
-// --- Log messages (filesystem) ---
+// --- Audit ---
 
 const (
-	LogMsgPathDenied        = "path traversal attempt denied"
-	LogMsgFileWritten       = "file written"
-	LogMsgDirCreated        = "directory created"
-	LogMsgCollisionResolved = "filename collision resolved"
-	LogMsgExtRejected       = "extension rejected"
+	AuditTimestampFormat = time.RFC3339Nano
+
+	AuditActionLogin          = "login"
+	AuditActionLoginRefused   = "login_refused"
+	AuditActionLogout         = "logout"
+	AuditActionUpload         = "upload"
+	AuditActionUploadRefused  = "upload_refused"
+	AuditActionBatchDelete    = "batch_delete"
+	AuditActionLinkCreate     = "link_create"
+	AuditActionLinkRevoke     = "link_revoke"
+	AuditActionLinkUse        = "link_use"
+	AuditActionLinkRefused    = "link_refused"
+	AuditActionTextSubmit     = "text_submit"
+	AuditActionDelivered      = "delivered"
+	AuditActionDeliveryFailed = "delivery_failed"
+	AuditActionDeleteDone     = "delete_done"
+	AuditActionDeleteRefused  = "delete_refused"
+	AuditActionSpoolPurge     = "spool_purge"
+	AuditActionAgentAuthFail  = "agent_auth_failed"
 )
 
-// --- Log messages (file handlers) ---
+// --- Permissions ---
 
 const (
-	LogMsgUploadSuccess       = "file uploaded"
-	LogMsgUploadFailed        = "upload failed"
-	LogMsgUploadBatchComplete = "upload batch complete"
-	LogMsgDownloadServed      = "file download served"
-	LogMsgMkdirHandler        = "directory created via handler"
-	LogMsgMkdirFailed         = "mkdir failed"
-	LogMsgPasteUpload         = "clipboard paste uploaded"
-	LogMsgMultipartCleanup    = "failed to remove multipart temp files"
-	LogMsgFileHandleClose     = "failed to close uploaded file handle"
-	LogMsgDirUploadCreated    = "directory upload: intermediate dirs created"
-)
-
-// --- Log field names (filesystem) ---
-
-const (
-	LogFieldPath         = "path"
-	LogFieldFilename     = "filename"
-	LogFieldOriginalName = "original_name"
-	LogFieldResolvedName = "resolved_name"
-	LogFieldSize         = "size"
-	LogFieldExtension    = "extension"
-	LogFieldUploadCount  = "upload_count"
-	LogFieldFailCount    = "fail_count"
-	LogFieldRelPath      = "relpath"
-)
-
-// --- Session / Auth ---
-
-const (
-	SessionCookieName      = "dropper_session"
-	SessionTokenBytes      = 32 // 32 bytes -> 64-char hex string
-	SessionCleanupInterval = 5 * time.Minute
-	CookiePath             = "/"
-	CookieDeleteMaxAge     = -1
+	DirPermissions     os.FileMode = 0o700
+	FilePermissions    os.FileMode = 0o600
+	SecretFilePermMask os.FileMode = 0o077
 )
 
 // --- Rate limiting ---
@@ -484,264 +404,322 @@ const (
 	RateLimitWindow = 1 * time.Minute
 )
 
-// --- Toast types ---
+// --- Errors (messages) ---
 
 const (
-	ToastSuccess = "success"
-	ToastError   = "error"
-	ToastInfo    = "info"
+	ErrMsgConfigLoad          = "failed to load configuration"
+	ErrMsgConfigValidation    = "configuration validation failed"
+	ErrMsgServerStart         = "failed to start http server"
+	ErrMsgVersionInit         = "failed to initialize version"
+	ErrMsgStaticFSSub         = "failed to create static sub-fs"
+	ErrMsgJSONEncode          = "failed to encode json response"
+	ErrMsgShutdownError       = "graceful shutdown error"
+	ErrMsgAuditOpen           = "failed to open audit log"
+	ErrMsgAuditClose          = "failed to close audit log"
+	ErrMsgAuditInit           = "failed to initialize audit logger"
+	ErrMsgTemplateSet         = "failed to create template set"
+	ErrMsgTemplateParse       = "failed to parse templates"
+	ErrMsgTemplateRender      = "failed to render template"
+	ErrMsgInternal            = "internal server error"
+	ErrMsgCSRFOriginMismatch  = "request origin does not match server host"
+	ErrMsgUnauthorized        = "authentication required"
+	ErrMsgForbidden           = "forbidden"
+	ErrMsgNotFound            = "not found"
+	ErrMsgBadRequest          = "bad request"
+	ErrMsgRateLimited         = "too many requests, try again later"
+	ErrMsgLinkGone            = "this link is expired, revoked or used up"
+	ErrMsgLinkNotFound        = "link not found"
+	ErrMsgFileTooLarge        = "file exceeds the maximum size"
+	ErrMsgTooManyFiles        = "too many files for this link"
+	ErrMsgTotalTooLarge       = "total size limit reached for this link"
+	ErrMsgTextTooLong         = "text exceeds the maximum length"
+	ErrMsgTextEmpty           = "text is empty"
+	ErrMsgNameExists          = "a file with this name already exists in the target folder"
+	ErrMsgNameDuplicate       = "duplicate name in this batch"
+	ErrMsgMalformedMultipart  = "malformed upload request (a file name contains characters HTTP cannot carry?)"
+	ErrMsgNoFiles             = "no files in request"
+	ErrMsgNotMultipart        = "request is not multipart"
+	ErrMsgUnknownTarget       = "unknown target machine"
+	ErrMsgUnknownRoot         = "unknown root"
+	ErrMsgBatchNotFound       = "batch not found"
+	ErrMsgBatchNotDeletable   = "batch is not deletable (outside the delete window or already deleted)"
+	ErrMsgBadLinkParams       = "invalid link parameters"
+	ErrMsgSessionInvalid      = "invalid session"
+	ErrMsgFlowInvalid         = "invalid or expired login flow"
+	ErrMsgOIDCExchange        = "oidc token exchange failed"
+	ErrMsgOIDCIDToken         = "oidc id token verification failed"
+	ErrMsgOIDCNoIDToken       = "oidc response has no id_token"
+	ErrMsgOIDCNonce           = "oidc nonce mismatch"
+	ErrMsgOIDCEmail           = "email is not the verified owner email"
+	ErrMsgOIDCRole            = "required realm role is missing"
+	ErrMsgOIDCProvider        = "failed to create oidc provider"
+	ErrMsgSpoolEncrypt        = "failed to encrypt into spool"
+	ErrMsgSpoolOpen           = "failed to open spool file"
+	ErrMsgSpoolDir            = "failed to create spool directory"
+	ErrMsgStoreOpen           = "failed to open state database"
+	ErrMsgRandom              = "failed to read randomness"
+	ErrMsgAgentTokenInvalid   = "invalid agent token"
+	ErrMsgCommandNotFound     = "command not found"
+	ErrMsgAckInvalid          = "invalid ack"
+	ErrMsgBlobGone            = "blob is no longer available"
+	ErrMsgConfigSessionKey    = "session key must be at least 32 bytes"
+	ErrMsgConfigSecretFile    = "secret file must not be group or world accessible"
+	ErrMsgConfigRecipient     = "invalid age recipient"
+	ErrMsgConfigAgentHash     = "agent token_sha256 must be 64 hex characters"
+	ErrMsgConfigAgentDup      = "duplicate agent name"
+	ErrMsgConfigDuration      = "invalid duration"
+	ErrMsgConfigOIDCMissing   = "oidc issuer_url, client_id, client_secret, redirect_url and owner_email are required"
+	ErrMsgConfigAgentRequired = "agent relay_url, agent_name, token_file and identity_file are required"
+	ErrMsgConfigIdentityPerm  = "age identity file must be mode 0600"
+	ErrMsgConfigTokenFile     = "failed to read token file"
+	ErrMsgConfigIdentityFile  = "failed to read age identity file"
+	ErrMsgConfigIdentity      = "invalid age identity"
+	ErrMsgConfigRoots         = "allowed_roots must contain only the keys code and tmp"
+	ErrMsgConfigPublicURL     = "public_url must be an absolute https/http URL"
+	ErrMsgName                = "invalid name"
 )
 
-// --- Breadcrumb ---
+// --- Name validation reasons ---
 
 const (
-	BreadcrumbRootLabel = "Home"
+	NameErrEmpty     = "name is empty"
+	NameErrTooLong   = "name is longer than 255 bytes"
+	NameErrUTF8      = "name is not valid UTF-8"
+	NameErrSeparator = "name contains a path separator"
+	NameErrControl   = "name contains a control character or NUL"
+	NameErrDot       = "name is . or .."
+	NameErrBackslash = "name contains a backslash"
 )
 
-// --- Display formats ---
+// --- Error codes ---
 
 const (
-	ModTimeDisplayFormat = "2006-01-02 15:04"
-)
-
-// --- Auth error codes ---
-
-const (
+	ErrCodeInternal     = "internal_error"
 	ErrCodeUnauthorized = "unauthorized"
+	ErrCodeForbidden    = "forbidden"
+	ErrCodeBadRequest   = "bad_request"
+	ErrCodeNotFound     = "not_found"
 	ErrCodeTooManyReqs  = "too_many_requests"
+	ErrCodeCSRF         = "csrf_rejected"
+	ErrCodeGone         = "gone"
+	ErrCodeTooLarge     = "file_too_large"
+	ErrCodeConflict     = "conflict"
 )
 
-// --- Auth error messages ---
+// --- Health ---
 
 const (
-	ErrMsgInvalidCredential = "invalid secret"
-	ErrMsgSessionNotFound   = "session not found or expired"
-	ErrMsgRateLimitExceeded = "too many login attempts, try again later"
-	ErrMsgTokenGeneration   = "failed to generate session token"
-	ErrMsgTemplateRender    = "failed to render template"
-	ErrMsgTemplateParse     = "failed to parse templates"
+	HealthStatusOK       = "ok"
+	HealthStatusDegraded = "degraded"
 )
 
-// --- CSRF error codes ---
+// --- Metrics ---
 
 const (
-	ErrCodeCSRF = "csrf_rejected"
+	MetricsNamespace         = "dropper"
+	MetricNameRequestsTotal  = "requests_total"
+	MetricNameUploadsTotal   = "uploads_total"
+	MetricNameUploadBytes    = "upload_bytes_total"
+	MetricNameErrorsTotal    = "errors_total"
+	MetricNameSpoolBytes     = "spool_bytes"
+	MetricNameSpoolOldestAge = "spool_oldest_age_seconds"
+	MetricNameAgentLastSeen  = "agent_last_seen_timestamp_seconds"
+	MetricNameDeliveries     = "deliveries_total"
+	MetricNameLinkUses       = "link_uses_total"
+	MetricHelpRequests       = "Total HTTP requests by method, route and status."
+	MetricHelpUploads        = "Total files accepted into the spool."
+	MetricHelpUploadBytes    = "Total plaintext bytes accepted into the spool."
+	MetricHelpErrors         = "Total error responses by error code."
+	MetricHelpSpoolBytes     = "Bytes currently held in the spool."
+	MetricHelpSpoolOldestAge = "Age in seconds of the oldest undelivered spool entry."
+	MetricHelpAgentLastSeen  = "Unix time an agent was last seen."
+	MetricHelpDeliveries     = "Deliveries acked by agents, by agent and status."
+	MetricHelpLinkUses       = "Share-link submissions accepted, by kind."
+	MetricLabelMethod        = "method"
+	MetricLabelRoute         = "route"
+	MetricLabelStatus        = "status"
+	MetricLabelErrorCode     = "code"
+	MetricLabelAgent         = "agent"
+	MetricLabelKind          = "kind"
+	MetricRouteUnknown       = "unknown"
 )
 
-// --- CSRF error messages ---
+// --- Templates ---
 
 const (
-	ErrMsgCSRFOriginMismatch = "request origin does not match server host"
+	TemplateBaseDir = "templates"
+	TemplateLayout  = "layout.html"
+	TemplateOwner   = "owner.html"
+	TemplateShare   = "share.html"
+	TemplateGone    = "gone.html"
+	PageOwner       = "owner"
+	PageShare       = "share"
+	PageGone        = "gone"
+	ModTimeDisplay  = "2006-01-02 15:04"
+	LastSeenNever   = "never"
+	SizeFormatBytes = "%d %s"
+	SizeFormatDec   = "%.1f %s"
+	SizeUnitB       = "B"
+	SizeUnitKB      = "KiB"
+	SizeUnitMB      = "MiB"
+	SizeUnitGB      = "GiB"
+	SizeUnitTB      = "TiB"
+	SizeStep        = 1024
 )
 
-// --- CSRF log messages ---
+// --- Share page messages ---
 
 const (
-	LogMsgCSRFRejected = "CSRF origin validation failed"
+	MsgShareFilesOK   = "Upload received."
+	MsgShareTextOK    = "Thank you. Your text was received."
+	MsgFileRefusedFmt = "%s: refused (%s)"
 )
 
-// --- CSRF log field names ---
+// --- Agent protocol ---
 
 const (
-	LogFieldOrigin       = "origin"
-	LogFieldReferer      = "referer"
-	LogFieldExpectedHost = "expected_host"
+	DefaultWorkWait     = 30 * time.Second
+	MaxWorkWait         = 60 * time.Second
+	WorkPollTick        = 500 * time.Millisecond
+	AgentHTTPSlack      = 30 * time.Second
+	AgentBackoffMin     = 1 * time.Second
+	AgentBackoffMax     = 60 * time.Second
+	AgentHeartbeatEvery = 60 * time.Second
+	MaxAckBodyBytes     = 64 * 1024
+	MaxWorkBodyBytes    = 4 * 1024 * 1024
+	AckAttempts         = 5
+	MaxAckDetailLen     = 500
+	MaxWorkCommands     = 50
 )
 
-// --- File browsing log messages ---
+// --- Agent config ---
 
 const (
-	LogMsgBrowseDenied = "directory browse denied"
+	ConfigKeyAgentRelayURL                 = "agent.relay_url"
+	ConfigKeyAgentName                     = "agent.agent_name"
+	ConfigKeyAgentTokenFile                = "agent.token_file"
+	ConfigKeyAgentIdentityFile             = "agent.identity_file"
+	ConfigKeyAgentLogLevel                 = "agent.logging.level"
+	ConfigKeyAgentLogFormat                = "agent.logging.format"
+	ConfigKeyAgentLogOutput                = "agent.logging.output"
+	EnvAgentRelayURL                       = "DROPPER_AGENT_RELAY_URL"
+	EnvAgentName                           = "DROPPER_AGENT_AGENT_NAME"
+	EnvAgentTokenFile                      = "DROPPER_AGENT_TOKEN_FILE"
+	EnvAgentIdentityFile                   = "DROPPER_AGENT_IDENTITY_FILE"
+	EnvAgentLogLevel                       = "DROPPER_AGENT_LOGGING_LEVEL"
+	DefaultAgentManifestRel                = ".local/state/dropper/manifest.jsonl"
+	ManifestDirPerm            os.FileMode = 0o700
+	ManifestFilePerm           os.FileMode = 0o600
 )
 
-// --- File browsing error messages ---
+// --- Agent manifest ---
 
 const (
-	ErrMsgBrowsePath  = "invalid browse path"
-	ErrMsgTemplateSet = "failed to create template set"
+	ManifestOpBatch  = "batch"
+	ManifestOpFile   = "file"
+	ManifestOpDelete = "deleted"
+	ManifestOpAdopt  = "adopt"
 )
 
-// --- File browsing log fields ---
+// --- Agent write errors / log fields ---
 
 const (
-	LogFieldBrowsePath = "browse_path"
+	ErrMsgAgentRoot        = "root directory is not usable (must be a real directory owned by the agent user)"
+	ErrMsgAgentSubdir      = "subdir is not usable (must be a real directory owned by the agent user)"
+	ErrMsgAgentSubdirExist = "batch subdir already exists"
+	ErrMsgAgentRootKey     = "root key is not allowed on this agent"
+	ErrMsgAgentBadCommand  = "command failed validation"
+	ErrMsgAgentSizeBound   = "decrypted data exceeds the announced size"
+	ErrMsgAgentDecrypt     = "failed to decrypt blob"
+	ErrMsgAgentFetch       = "failed to fetch blob"
+	ErrMsgManifestOpen     = "failed to open manifest"
+	ErrMsgManifestWrite    = "failed to write manifest"
+	AgentDirMode           = 0o700
+	AgentFileMode          = 0o644
+	AgentTempMode          = 0o600
+	AgentUserAgent         = "dropper-agent"
+	HeaderUserAgent        = "User-Agent"
+	DetailForeignFmt       = "unrecorded entry in batch folder: %d"
 )
 
-// --- Auth log messages ---
+// --- Text open (vsec identity parsing) ---
 
 const (
-	LogMsgLoginSuccess      = "login successful"
-	LogMsgLoginFailed       = "login failed"
-	LogMsgLogout            = "session logged out"
-	LogMsgSessionCreated    = "session created"
-	LogMsgSessionExpired    = "session expired"
-	LogMsgSessionCleanup    = "expired sessions cleaned"
-	LogMsgRateLimited       = "login rate limited"
-	LogMsgAuthMiddleware    = "auth check failed"
-	LogMsgSessionStoreStart = "session cleanup goroutine started"
-	LogMsgSessionStoreStop  = "session cleanup goroutine stopped"
+	AgeSecretKeyPrefix = "AGE-SECRET-KEY-1"
+	ExportPrefix       = "export "
+	OpenIdentityMaxLen = 4096
+	OpenUsage          = "usage: dropper open <file.age>   (age identity on stdin)\n"
+	ErrMsgOpenNoKey    = "no AGE-SECRET-KEY found on stdin"
+	ErrMsgOpenDecrypt  = "failed to decrypt"
+	ErrMsgOpenRead     = "failed to read ciphertext file"
+	ErrMsgOpenStdin    = "failed to read identity from stdin"
 )
 
-// --- Auth log field names ---
+// --- SQL (state store) ---
 
 const (
-	LogFieldIP        = "ip"
-	LogFieldSessionID = "session_id"
-	LogFieldExpired   = "expired_count"
-)
-
-// --- Template names ---
-
-const (
-	TemplateBaseDir       = "templates"
-	TemplatePartialsDir   = "partials"
-	TemplateComponentsDir = "components"
-	TemplateLayout        = "layout.html"
-	TemplateLogin         = "login.html"
-	TemplateMain          = "main.html"
-	TemplateBreadcrumbs   = "breadcrumbs.html"
-	TemplateFilelist      = "filelist.html"
-	TemplateDropzone      = "dropzone.html"
-	TemplateBookmarks     = "bookmarks.html"
-	TemplateToast         = "toast.html"
-	TemplatePreview       = "preview.html"
-	TemplateDiskUsage     = "diskusage.html"
-)
-
-// --- Template page keys (for TemplateSet map) ---
-
-const (
-	PageLogin = "login"
-	PageMain  = "main"
-)
-
-// --- Template block names ---
-
-const (
-	BlockBreadcrumbs = "breadcrumbs"
-	BlockFilelist    = "filelist"
-	BlockDropzone    = "dropzone"
-	BlockBookmarks   = "bookmarks"
-	BlockToast       = "toast"
-	BlockPreview     = "preview"
-	BlockDiskUsage   = "diskusage"
-)
-
-// --- HTTP headers (auth) ---
-
-const (
-	HeaderAccept   = "Accept"
-	HeaderLocation = "Location"
-)
-
-// --- HTMX headers ---
-
-const (
-	HeaderHXRequest = "HX-Request"
-	HeaderHXTarget  = "HX-Target"
-	HeaderHXTrigger = "HX-Trigger"
-	HeaderHXSwapOOB = "HX-Swap-Oob"
-)
-
-// --- HTMX header values ---
-
-const (
-	HXRequestTrue = "true"
-)
-
-// --- Content types (auth) ---
-
-const (
-	ContentTypeForm = "application/x-www-form-urlencoded"
-)
-
-// --- Form field names ---
-
-const (
-	FormFieldLoginInput = "secret"
-	FormFieldFile       = "file"
-	FormFieldRelPath    = "relpath"
-)
-
-// --- Session token format ---
-
-const (
-	SessionTokenLogPrefixLen = 8
-)
-
-// --- Audit actions ---
-
-const (
-	AuditActionUpload   = "upload"
-	AuditActionDownload = "download"
-	AuditActionMkdir    = "mkdir"
-)
-
-// --- Audit timestamp format ---
-
-const (
-	AuditTimestampFormat = "2006-01-02T15:04:05.999999999Z07:00" // time.RFC3339Nano
-)
-
-// --- Audit log messages ---
-
-const (
-	LogMsgAuditStarted  = "audit logger started"
-	LogMsgAuditClosed   = "audit logger closed"
-	LogMsgAuditDisabled = "audit logger disabled (no path configured)"
-	LogMsgAuditWriteErr = "failed to write audit entry"
-	LogMsgAuditReopened = "audit log file reopened"
-)
-
-// --- Audit error messages ---
-
-const (
-	ErrMsgAuditInit  = "failed to initialize audit logger"
-	ErrMsgAuditOpen  = "failed to open audit log file"
-	ErrMsgAuditClose = "failed to close audit log file"
-)
-
-// --- Audit log field names ---
-
-const (
-	LogFieldAuditPath = "audit_path"
-)
-
-// --- Prometheus metrics ---
-
-const (
-	MetricsNamespace = "dropper"
-)
-
-// --- Metric names ---
-
-const (
-	MetricNameRequestsTotal = "http_requests_total"
-	MetricNameUploadsTotal  = "uploads_total"
-	MetricNameUploadBytes   = "upload_bytes_total"
-	MetricNameErrorsTotal   = "errors_total"
-)
-
-// --- Metric labels ---
-
-const (
-	MetricLabelMethod    = "method"
-	MetricLabelRoute     = "route"
-	MetricLabelStatus    = "status"
-	MetricLabelErrorCode = "error_code"
-)
-
-// --- Metric help strings ---
-
-const (
-	MetricHelpRequests    = "Total number of HTTP requests"
-	MetricHelpUploads     = "Total number of successful file uploads"
-	MetricHelpUploadBytes = "Total bytes uploaded successfully"
-	MetricHelpErrors      = "Total number of error responses"
-)
-
-// --- Metric route label fallback ---
-
-const (
-	MetricRouteUnknown = "unknown"
+	SQLiteDriver = "sqlite"
+	SQLiteDSN    = "file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	SQLSchema    = `
+CREATE TABLE IF NOT EXISTS agents (
+  name TEXT PRIMARY KEY,
+  last_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS batches (
+  id TEXT PRIMARY KEY,
+  target TEXT NOT NULL,
+  root TEXT NOT NULL,
+  subdir TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  creator TEXT NOT NULL,
+  link_id TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'active'
+);
+CREATE TABLE IF NOT EXISTS files (
+  id TEXT PRIMARY KEY,
+  batch_id TEXT NOT NULL REFERENCES batches(id),
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  spool_path TEXT NOT NULL,
+  cipher_size INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS files_batch ON files(batch_id);
+CREATE TABLE IF NOT EXISTS commands (
+  id TEXT PRIMARY KEY,
+  agent TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  file_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  done_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS commands_agent ON commands(agent, status);
+CREATE TABLE IF NOT EXISTS links (
+  id TEXT PRIMARY KEY,
+  token_sha256 TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  label TEXT NOT NULL,
+  target TEXT NOT NULL,
+  root TEXT NOT NULL,
+  subdir TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  max_file_bytes INTEGER NOT NULL,
+  max_files INTEGER NOT NULL,
+  max_total_bytes INTEGER NOT NULL,
+  max_text_len INTEGER NOT NULL,
+  max_submissions INTEGER NOT NULL,
+  used_files INTEGER NOT NULL DEFAULT 0,
+  used_bytes INTEGER NOT NULL DEFAULT 0,
+  used_submissions INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0
+);
+`
 )

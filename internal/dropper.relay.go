@@ -1,0 +1,296 @@
+package dropper
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	chiMiddleware "github.com/go-chi/chi/v5/middleware"
+	"github.com/itsatony/go-version"
+)
+
+// Relay is the dropper relay server: owner UI, share pages and the agent API.
+type Relay struct {
+	cfg      *Config
+	logger   *slog.Logger
+	store    *Store
+	spool    *Spool
+	audit    *AuditLogger
+	oidc     *OIDCAuth
+	ts       *TemplateSet
+	shareRL  *RateLimiter
+	router   *chi.Mux
+	srv      *http.Server
+	now      func() time.Time
+	workTick time.Duration
+
+	stopOnce sync.Once
+	stop     chan struct{}
+	wg       sync.WaitGroup
+}
+
+// RelayOptions allows tests to inject collaborators.
+type RelayOptions struct {
+	OIDC     *OIDCAuth
+	Now      func() time.Time
+	WorkTick time.Duration
+}
+
+// NewRelay wires the relay: state, spool, audit, templates, routes and middleware.
+func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts RelayOptions) (*Relay, error) {
+	rc := &cfg.Relay
+	if err := ensureDir(rc.StateDir); err != nil {
+		return nil, err
+	}
+	store, err := OpenStore(filepath.Join(rc.StateDir, DefaultDBFile))
+	if err != nil {
+		return nil, err
+	}
+	spool, err := NewSpool(rc.SpoolDir)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	audit, err := NewAuditLogger(rc.AuditLogPath, logger)
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("%s: %w", ErrMsgAuditInit, err)
+	}
+	ts, err := NewTemplateSet(templateFS)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	rl := &Relay{
+		cfg: cfg, logger: logger, store: store, spool: spool, audit: audit, ts: ts,
+		oidc:    opts.OIDC,
+		shareRL: NewRateLimiter(rc.RateLimitShare, RateLimitWindow),
+		now:     opts.Now, workTick: opts.WorkTick, stop: make(chan struct{}),
+	}
+	if rl.now == nil {
+		rl.now = time.Now
+	}
+	if rl.workTick <= 0 {
+		rl.workTick = WorkPollTick
+	}
+	if rl.oidc == nil {
+		rl.oidc = NewOIDCAuth(rc.OIDC, nil)
+	}
+	if err := rl.buildRouter(staticFS); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	rl.srv = &http.Server{
+		Addr:              net.JoinHostPort("", strconv.Itoa(rc.ListenPort)),
+		Handler:           rl.router,
+		ReadHeaderTimeout: DefaultReadHeaderTimeout,
+		IdleTimeout:       DefaultIdleTimeout,
+	}
+	setMetricsRelay(rl)
+	return rl, nil
+}
+
+func (rl *Relay) buildRouter(staticFS fs.FS) error {
+	r := chi.NewRouter()
+	r.Use(chiMiddleware.Recoverer)
+	r.Use(chiMiddleware.RequestID)
+	r.Use(chiMiddleware.RealIP)
+	r.Use(MetricsMiddleware)
+	r.Use(securityHeadersMiddleware)
+	r.Use(requestLoggingMiddleware(rl.cfg.Relay.Logging.NoLogPaths, rl.logger))
+	r.Use(CSRFMiddleware(rl.logger))
+
+	r.Get(RouteHealthz, rl.handleHealthz)
+	r.Handle(RouteVersion, version.Handler())
+	r.Handle(RouteMetrics, MetricsHandler())
+	if staticFS != nil {
+		sub, err := fs.Sub(staticFS, StaticFSPrefix)
+		if err != nil {
+			return fmt.Errorf("%s: %w", ErrMsgStaticFSSub, err)
+		}
+		r.Handle(RouteStatic, http.StripPrefix(StaticURLPrefix, http.FileServer(http.FS(sub))))
+	}
+
+	// OIDC flow (public).
+	r.Get(RouteLogin, rl.handleLogin)
+	r.Get(RouteOIDCCallback, rl.handleOIDCCallback)
+
+	// Owner routes (session cookie).
+	r.Group(func(r chi.Router) {
+		r.Use(rl.ownerAuth)
+		r.Get(RouteRoot, rl.handleOwnerPage)
+		r.Post(RouteLogout, rl.handleLogout)
+		r.Post(RouteUploads, rl.handleOwnerUpload)
+		r.Post(RouteBatchDelete, rl.handleBatchDelete)
+		r.Post(RouteLinks, rl.handleLinkCreate)
+		r.Post(RouteLinkRevoke, rl.handleLinkRevoke)
+	})
+
+	// Share routes (token only, anonymous).
+	r.Get(RouteShare, rl.handleSharePage)
+	r.Post(RouteShare, rl.handleShareSubmit)
+
+	// Agent API (per-agent bearer).
+	r.Route(RouteAgentPrefix, func(r chi.Router) {
+		r.Use(rl.agentAuth)
+		r.Get(RouteAgentWork, rl.handleAgentWork)
+		r.Get(RouteAgentBlob, rl.handleAgentBlob)
+		r.Post(RouteAgentAck, rl.handleAgentAck)
+		r.Post(RouteAgentHeartbeat, rl.handleAgentHeartbeat)
+	})
+	rl.router = r
+	return nil
+}
+
+// Router returns the chi router (for tests).
+func (rl *Relay) Router() http.Handler { return rl.router }
+
+// Store returns the state store (for tests).
+func (rl *Relay) Store() *Store { return rl.store }
+
+// Start runs the purge loop and serves HTTP until stopped.
+func (rl *Relay) Start() error {
+	rl.wg.Add(1)
+	go rl.purgeLoop()
+	rl.logger.Info(LogMsgServerListening, LogFieldAddr, rl.srv.Addr)
+	if err := rl.srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// StartBackground runs only the purge loop (tests that use httptest).
+func (rl *Relay) StartBackground() {
+	rl.wg.Add(1)
+	go rl.purgeLoop()
+}
+
+// Shutdown stops background work, drains HTTP and closes state.
+func (rl *Relay) Shutdown(ctx context.Context) error {
+	rl.logger.Info(LogMsgShutdownStarted)
+	rl.stopOnce.Do(func() { close(rl.stop) })
+	err := rl.srv.Shutdown(ctx)
+	rl.wg.Wait()
+	if cerr := rl.audit.Close(); cerr != nil {
+		rl.logger.Error(ErrMsgAuditClose, LogFieldError, cerr)
+	}
+	_ = rl.store.Close()
+	setMetricsRelay(nil)
+	return err
+}
+
+func ensureDir(dir string) error {
+	return os.MkdirAll(dir, DirPermissions)
+}
+
+// purgeLoop expires undelivered spool entries older than spool_ttl.
+func (rl *Relay) purgeLoop() {
+	defer rl.wg.Done()
+	t := time.NewTicker(PurgeInterval)
+	defer t.Stop()
+	for {
+		rl.purgeOnce()
+		select {
+		case <-rl.stop:
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (rl *Relay) purgeOnce() {
+	files, err := rl.store.ExpiredSpool(rl.now(), rl.cfg.Relay.SpoolTTLDuration())
+	if err != nil {
+		rl.logger.Error(LogMsgPurgeFailed, LogFieldError, err)
+		return
+	}
+	for _, f := range files {
+		rl.spool.Remove(f.SpoolPath)
+		size := f.Size
+		rl.audit.Log(AuditEntry{Action: AuditActionSpoolPurge, Path: f.Name, FileSize: &size, BatchID: f.BatchID, Success: true})
+		rl.logger.Info(LogMsgSpoolPurged, LogFieldFileID, f.ID, LogFieldBatch, f.BatchID)
+	}
+}
+
+// --- middleware ---
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set(HeaderXContentTypeOpts, ValueNoSniff)
+		h.Set(HeaderXFrameOptions, ValueFrameDeny)
+		h.Set(HeaderCSP, ValueCSPDefault)
+		h.Set(HeaderReferrerPolicy, ValueReferrerPolicy)
+		h.Set(HeaderPermissionsPolicy, ValuePermissionsPolicy)
+		h.Set(HeaderXPermittedCDP, ValueXPermittedCDP)
+		next.ServeHTTP(w, r)
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	statusCode int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.statusCode = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap supports http.ResponseController (Flusher etc.).
+func (sr *statusRecorder) Unwrap() http.ResponseWriter { return sr.ResponseWriter }
+
+// requestLoggingMiddleware logs method, ROUTE PATTERN (never the raw path: share tokens
+// live in /s/{token}), status and duration.
+func requestLoggingMiddleware(noLogPaths []string, logger *slog.Logger) func(http.Handler) http.Handler {
+	skip := make(map[string]bool, len(noLogPaths))
+	for _, p := range noLogPaths {
+		skip[p] = true
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if skip[r.URL.Path] {
+				next.ServeHTTP(w, r)
+				return
+			}
+			start := time.Now()
+			rec := &statusRecorder{ResponseWriter: w, statusCode: http.StatusOK}
+			next.ServeHTTP(rec, r)
+			pattern := MetricRouteUnknown
+			if rctx := chi.RouteContext(r.Context()); rctx != nil && rctx.RoutePattern() != "" {
+				pattern = rctx.RoutePattern()
+			}
+			logger.Info(LogMsgRequestCompleted,
+				LogFieldMethod, r.Method, LogFieldURLPath, pattern,
+				LogFieldStatus, rec.statusCode, LogFieldDuration, time.Since(start).Milliseconds())
+		})
+	}
+}
+
+// clientIP returns the host part of RemoteAddr (chi RealIP has already applied
+// X-Forwarded-For from the trusted reverse proxy).
+func clientIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func (rl *Relay) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	status := HealthStatusOK
+	code := http.StatusOK
+	if err := rl.store.Ping(r.Context()); err != nil {
+		status, code = HealthStatusDegraded, http.StatusServiceUnavailable
+	}
+	RespondJSON(w, code, map[string]string{"status": status})
+}

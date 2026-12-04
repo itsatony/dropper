@@ -19,6 +19,11 @@ type AuditEntry struct {
 	FileSize  *int64 `json:"file_size,omitempty"` // nil = not applicable; 0 = zero-byte file
 	Success   bool   `json:"success"`
 	Error     string `json:"error,omitempty"`
+	Actor     string `json:"actor,omitempty"`    // owner email or agent name
+	Target    string `json:"target,omitempty"`   // target machine
+	BatchID   string `json:"batch_id,omitempty"` // delivery batch
+	LinkID    string `json:"link_id,omitempty"`  // share link id (never the token)
+	Length    *int   `json:"length,omitempty"`   // text length only, never the text
 }
 
 // AuditLogger writes audit entries as JSON lines to an append-only log file.
@@ -44,7 +49,7 @@ func NewAuditLogger(path string, logger *slog.Logger) (*AuditLogger, error) {
 		return nil, fmt.Errorf("%s: %w", ErrMsgAuditOpen, err)
 	}
 
-	logger.Info(LogMsgAuditStarted, LogFieldAuditPath, path)
+	logger.Info(LogMsgAuditStarted, LogFieldAudit, path)
 
 	return &AuditLogger{
 		file:    f,
@@ -135,7 +140,7 @@ func (a *AuditLogger) Reopen() error {
 	a.file = f
 	a.mu.Unlock()
 
-	a.logger.Info(LogMsgAuditReopened, LogFieldAuditPath, a.path)
+	a.logger.Info(LogMsgAuditReopened, LogFieldAudit, a.path)
 	return nil
 }
 

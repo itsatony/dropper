@@ -1,33 +1,73 @@
 package dropper
 
 import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"filippo.io/age"
 	"github.com/go-playground/validator/v10"
 	"github.com/spf13/viper"
 )
 
-// Config is the top-level configuration structure.
+// Config is the top-level configuration for relay mode.
 type Config struct {
-	Dropper DropperConfig `mapstructure:"dropper" validate:"required"`
+	Relay RelayConfig `mapstructure:"relay" validate:"required"`
 }
 
-// DropperConfig contains all dropper-specific configuration.
-type DropperConfig struct {
-	ListenPort        int           `mapstructure:"listen_port" validate:"required,min=1,max=65535"`
-	Secret            string        `mapstructure:"secret" validate:"required,min=8"`
-	SessionTTL        string        `mapstructure:"session_ttl" validate:"required"`
-	RateLimitLogin    int           `mapstructure:"rate_limit_login" validate:"required,min=1,max=100"`
-	RootDir           string        `mapstructure:"root_dir" validate:"required"`
-	Readonly          bool          `mapstructure:"readonly"`
-	MaxUploadBytes    int64         `mapstructure:"max_upload_bytes" validate:"required,min=1024"`
-	AllowedExtensions []string      `mapstructure:"allowed_extensions"`
-	AuditLogPath      string        `mapstructure:"audit_log_path" validate:"required"`
-	Logging           LoggingConfig `mapstructure:"logging" validate:"required"`
+// RelayConfig holds all relay configuration.
+type RelayConfig struct {
+	ListenPort     int           `mapstructure:"listen_port" validate:"required,min=1,max=65535"`
+	PublicURL      string        `mapstructure:"public_url" validate:"required"`
+	StateDir       string        `mapstructure:"state_dir" validate:"required"`
+	SpoolDir       string        `mapstructure:"spool_dir"`
+	AuditLogPath   string        `mapstructure:"audit_log_path"`
+	MaxUploadBytes int64         `mapstructure:"max_upload_bytes" validate:"required,min=1024"`
+	MaxBatchBytes  int64         `mapstructure:"max_batch_bytes" validate:"required,min=1024"`
+	DeleteWindow   string        `mapstructure:"delete_window" validate:"required"`
+	SpoolTTL       string        `mapstructure:"spool_ttl" validate:"required"`
+	RateLimitShare int           `mapstructure:"rate_limit_share" validate:"required,min=1,max=10000"`
+	SessionKey     string        `mapstructure:"session_key"`
+	SessionKeyFile string        `mapstructure:"session_key_file"`
+	CookieSecure   bool          `mapstructure:"cookie_secure"`
+	TextRecipient  string        `mapstructure:"text_recipient" validate:"required"`
+	OIDC           OIDCConfig    `mapstructure:"oidc" validate:"required"`
+	Agents         []AgentEntry  `mapstructure:"agents" validate:"required,min=1,dive"`
+	Logging        LoggingConfig `mapstructure:"logging" validate:"required"`
+
+	// Resolved at load time (not from YAML).
+	sessionKey    []byte
+	deleteWindow  time.Duration
+	spoolTTL      time.Duration
+	textRecipient age.Recipient
+}
+
+// OIDCConfig is the owner login configuration (authorization code + PKCE).
+type OIDCConfig struct {
+	IssuerURL         string `mapstructure:"issuer_url" validate:"required"`
+	ClientID          string `mapstructure:"client_id" validate:"required"`
+	ClientSecret      string `mapstructure:"client_secret"`
+	ClientSecretFile  string `mapstructure:"client_secret_file"`
+	RedirectURL       string `mapstructure:"redirect_url" validate:"required"`
+	OwnerEmail        string `mapstructure:"owner_email" validate:"required"`
+	RequiredRealmRole string `mapstructure:"required_realm_role" validate:"required"`
+}
+
+// AgentEntry registers one target machine on the relay.
+type AgentEntry struct {
+	Name        string `mapstructure:"name" validate:"required"`
+	Label       string `mapstructure:"label"`
+	TokenSHA256 string `mapstructure:"token_sha256" validate:"required"`
+	Recipient   string `mapstructure:"recipient" validate:"required"`
+
+	recipient age.Recipient
+	tokenHash []byte
 }
 
 // LoggingConfig contains logging configuration.
@@ -38,137 +78,334 @@ type LoggingConfig struct {
 	NoLogPaths []string `mapstructure:"no_log_paths"`
 }
 
-// SessionTTLDuration parses the SessionTTL string into a time.Duration.
-func (c *DropperConfig) SessionTTLDuration() (time.Duration, error) {
-	return time.ParseDuration(c.SessionTTL)
+// DeleteWindowDuration returns the parsed delete window.
+func (c *RelayConfig) DeleteWindowDuration() time.Duration { return c.deleteWindow }
+
+// SpoolTTLDuration returns the parsed spool TTL.
+func (c *RelayConfig) SpoolTTLDuration() time.Duration { return c.spoolTTL }
+
+// SessionKeyBytes returns the HMAC key for cookies.
+func (c *RelayConfig) SessionKeyBytes() []byte { return c.sessionKey }
+
+// AgentByName returns the agent entry with the given name.
+func (c *RelayConfig) AgentByName(name string) (*AgentEntry, bool) {
+	for i := range c.Agents {
+		if c.Agents[i].Name == name {
+			return &c.Agents[i], true
+		}
+	}
+	return nil, false
 }
 
-// LoadConfig loads configuration from file + environment variable overrides.
-// If path is empty, searches standard locations (./configs/, /etc/dropper/).
-func LoadConfig(path string) (*Config, error) {
+// HashToken returns the lower-case hex sha256 of a bearer/share token.
+func HashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func newViper(path, name string) *viper.Viper {
 	v := viper.New()
 	v.SetConfigType(ConfigFileType)
-
 	if path != "" {
 		v.SetConfigFile(path)
 	} else {
-		v.SetConfigName(DefaultConfigName)
+		v.SetConfigName(name)
 		v.AddConfigPath(ConfigSearchPathLocal)
 		v.AddConfigPath(ConfigSearchPathEtc)
 	}
-
 	v.SetEnvPrefix(EnvPrefix)
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
+	return v
+}
 
-	bindEnvVars(v)
-	setDefaults(v)
-
+func readConfigFile(v *viper.Viper) error {
 	if err := v.ReadInConfig(); err != nil {
 		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
-			return nil, fmt.Errorf("%s: %w", ErrMsgConfigLoad, err)
+			return fmt.Errorf("%s: %w", ErrMsgConfigLoad, err)
 		}
-		// ConfigFileNotFoundError is acceptable — config can come entirely from env vars.
 	}
+	return nil
+}
 
+// LoadConfig loads relay configuration from file plus environment overrides.
+func LoadConfig(path string) (*Config, error) {
+	v := newViper(path, ConfigNameRelay)
+	bindRelayEnv(v)
+	setRelayDefaults(v)
+	if err := readConfigFile(v); err != nil {
+		return nil, err
+	}
 	cfg := &Config{}
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("%s: %w", ErrMsgConfigLoad, err)
 	}
-
-	validate := validator.New()
-	if err := validate.Struct(cfg); err != nil {
+	if err := cfg.Relay.resolve(); err != nil {
 		return nil, fmt.Errorf("%s: %w", ErrMsgConfigValidation, err)
 	}
-
-	if _, err := cfg.Dropper.SessionTTLDuration(); err != nil {
-		return nil, fmt.Errorf("%s: session_ttl is not a valid duration: %w",
-			ErrMsgConfigValidation, err)
-	}
-
-	if err := validateRootDir(cfg.Dropper.RootDir); err != nil {
-		return nil, fmt.Errorf("%s: %w", ErrMsgConfigValidation, err)
-	}
-
-	if err := validateAllowedExtensions(cfg.Dropper.AllowedExtensions); err != nil {
-		return nil, fmt.Errorf("%s: %w", ErrMsgConfigValidation, err)
-	}
-
-	if err := validateAuditLogPath(cfg.Dropper.AuditLogPath); err != nil {
-		return nil, fmt.Errorf("%s: %w", ErrMsgConfigValidation, err)
-	}
-
 	return cfg, nil
 }
 
-// validateRootDir checks that the configured root directory exists and is a directory.
-func validateRootDir(rootDir string) error {
-	info, err := os.Stat(rootDir)
-	if err != nil {
-		return fmt.Errorf("%s: %s", ErrMsgRootDirNotExist, rootDir)
+// resolve validates and derives secrets, durations and recipients.
+func (c *RelayConfig) resolve() error {
+	if c.SpoolDir == "" {
+		c.SpoolDir = filepath.Join(c.StateDir, DefaultSpoolSubdir)
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s: %s", ErrMsgRootDirNotExist, rootDir)
+	if c.AuditLogPath == "" {
+		c.AuditLogPath = filepath.Join(c.StateDir, DefaultAuditLogName)
 	}
-	return nil
-}
+	if err := validator.New().Struct(c); err != nil {
+		return err
+	}
+	var err error
+	if c.deleteWindow, err = time.ParseDuration(c.DeleteWindow); err != nil {
+		return fmt.Errorf("%s: delete_window: %w", ErrMsgConfigDuration, err)
+	}
+	if c.spoolTTL, err = time.ParseDuration(c.SpoolTTL); err != nil {
+		return fmt.Errorf("%s: spool_ttl: %w", ErrMsgConfigDuration, err)
+	}
+	if u, perr := url.Parse(c.PublicURL); perr != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return fmt.Errorf("%s", ErrMsgConfigPublicURL)
+	}
+	c.PublicURL = strings.TrimRight(c.PublicURL, "/")
 
-// validateAllowedExtensions checks that each entry starts with a dot.
-func validateAllowedExtensions(exts []string) error {
-	for _, ext := range exts {
-		if !strings.HasPrefix(ext, ".") {
-			return fmt.Errorf("%s: %q", ErrMsgExtMissingDot, ext)
+	key, err := secretValue(c.SessionKey, c.SessionKeyFile)
+	if err != nil {
+		return err
+	}
+	if len(key) < MinSessionKeyBytes {
+		return fmt.Errorf("%s", ErrMsgConfigSessionKey)
+	}
+	c.sessionKey = []byte(key)
+
+	secret, err := secretValue(c.OIDC.ClientSecret, c.OIDC.ClientSecretFile)
+	if err != nil {
+		return err
+	}
+	if secret == "" {
+		return fmt.Errorf("%s", ErrMsgConfigOIDCMissing)
+	}
+	c.OIDC.ClientSecret = secret
+
+	if c.textRecipient, err = age.ParseX25519Recipient(c.TextRecipient); err != nil {
+		return fmt.Errorf("%s: text_recipient: %w", ErrMsgConfigRecipient, err)
+	}
+	seen := make(map[string]bool, len(c.Agents))
+	for i := range c.Agents {
+		a := &c.Agents[i]
+		if err := ValidateName(a.Name); err != nil {
+			return fmt.Errorf("agent %q: %w", a.Name, err)
+		}
+		if seen[a.Name] {
+			return fmt.Errorf("%s: %s", ErrMsgConfigAgentDup, a.Name)
+		}
+		seen[a.Name] = true
+		a.tokenHash, err = hex.DecodeString(strings.ToLower(a.TokenSHA256))
+		if err != nil || len(a.tokenHash) != sha256.Size {
+			return fmt.Errorf("%s: %s", ErrMsgConfigAgentHash, a.Name)
+		}
+		if a.recipient, err = age.ParseX25519Recipient(a.Recipient); err != nil {
+			return fmt.Errorf("%s: agent %s: %w", ErrMsgConfigRecipient, a.Name, err)
 		}
 	}
 	return nil
 }
 
-// validateAuditLogPath checks that the parent directory of the audit log path exists.
-func validateAuditLogPath(auditPath string) error {
-	if auditPath == "" {
-		return nil
+// secretValue returns the inline value, or the trimmed content of the secret file.
+// A secret file must not be group or world accessible. The value is never logged.
+func secretValue(inline, file string) (string, error) {
+	if inline != "" {
+		return inline, nil
 	}
-	parentDir := filepath.Dir(auditPath)
-	info, err := os.Stat(parentDir)
+	if file == "" {
+		return "", nil
+	}
+	info, err := os.Stat(file)
 	if err != nil {
-		return fmt.Errorf("%s: %s", ErrMsgAuditLogParentNoDir, parentDir)
+		return "", fmt.Errorf("%s: %w", ErrMsgConfigLoad, err)
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s: %s", ErrMsgAuditLogParentNoDir, parentDir)
+	if info.Mode().Perm()&SecretFilePermMask != 0 {
+		return "", fmt.Errorf("%s: %s", ErrMsgConfigSecretFile, file)
 	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", ErrMsgConfigLoad, err)
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
+func bindRelayEnv(v *viper.Viper) {
+	for key, env := range map[string]string{
+		ConfigKeyRelayListenPort:      EnvRelayListenPort,
+		ConfigKeyRelaySessionKey:      EnvRelaySessionKey,
+		ConfigKeyRelayOIDCSecret:      EnvRelayOIDCSecret,
+		ConfigKeyRelayLoggingLevel:    EnvRelayLoggingLevel,
+		ConfigKeyRelayLoggingFormat:   EnvRelayLoggingFormat,
+		ConfigKeyRelayStateDir:        EnvRelayStateDir,
+		ConfigKeyRelayPublicURL:       EnvRelayPublicURL,
+		ConfigKeyRelayAuditLogPath:    EnvRelayAuditLogPath,
+		ConfigKeyRelayTextRecipient:   EnvRelayTextRecipient,
+		ConfigKeyRelayOIDCIssuer:      EnvRelayOIDCIssuer,
+		ConfigKeyRelayOIDCClientID:    EnvRelayOIDCClientID,
+		ConfigKeyRelayOIDCRedirectURL: EnvRelayOIDCRedirectURL,
+		ConfigKeyRelayOIDCOwnerEmail:  EnvRelayOIDCOwnerEmail,
+	} {
+		_ = v.BindEnv(key, env)
+	}
+}
+
+func setRelayDefaults(v *viper.Viper) {
+	v.SetDefault(ConfigKeyRelayListenPort, DefaultListenPort)
+	v.SetDefault(ConfigKeyRelayStateDir, DefaultStateDir)
+	v.SetDefault(ConfigKeyRelayMaxUploadBytes, DefaultMaxUploadBytes)
+	v.SetDefault(ConfigKeyRelayMaxBatchBytes, DefaultMaxBatchBytes)
+	v.SetDefault(ConfigKeyRelayDeleteWindow, DefaultDeleteWindow)
+	v.SetDefault(ConfigKeyRelaySpoolTTL, DefaultSpoolTTL)
+	v.SetDefault(ConfigKeyRelayRateLimitShare, DefaultRateLimitShare)
+	v.SetDefault(ConfigKeyRelayCookieSecure, DefaultCookieSecure)
+	v.SetDefault(ConfigKeyRelayOIDCRequiredRole, DefaultRequiredRealmRole)
+	v.SetDefault(ConfigKeyRelayLoggingLevel, DefaultLogLevel)
+	v.SetDefault(ConfigKeyRelayLoggingFormat, DefaultLogFormat)
+	v.SetDefault(ConfigKeyRelayLoggingOutput, DefaultLogOutput)
+}
+
+// --- Agent configuration ---
+
+// AgentConfig is the configuration of `dropper agent`.
+type AgentConfig struct {
+	RelayURL     string            `mapstructure:"relay_url" validate:"required"`
+	AgentName    string            `mapstructure:"agent_name" validate:"required"`
+	TokenFile    string            `mapstructure:"token_file" validate:"required"`
+	IdentityFile string            `mapstructure:"identity_file" validate:"required"`
+	AllowedRoots map[string]string `mapstructure:"allowed_roots"`
+	ManifestPath string            `mapstructure:"manifest_path"`
+	Logging      LoggingConfig     `mapstructure:"logging" validate:"required"`
+
+	token    string
+	identity age.Identity
+	home     string
+}
+
+// AgentFileConfig wraps the agent section.
+type AgentFileConfig struct {
+	Agent AgentConfig `mapstructure:"agent" validate:"required"`
+}
+
+// Token returns the bearer token (never log it).
+func (c *AgentConfig) Token() string { return c.token }
+
+// Identity returns the age identity used to decrypt deliveries.
+func (c *AgentConfig) Identity() age.Identity { return c.identity }
+
+// DefaultAgentConfigPath returns ~/.config/dropper/agent.yaml.
+func DefaultAgentConfigPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, AgentConfigRelDir, ConfigNameAgent+"."+ConfigFileType), nil
+}
+
+// LoadAgentConfig loads and validates the agent configuration.
+func LoadAgentConfig(path string) (*AgentConfig, error) {
+	if path == "" {
+		p, err := DefaultAgentConfigPath()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", ErrMsgConfigLoad, err)
+		}
+		path = p
+	}
+	v := newViper(path, ConfigNameAgent)
+	for key, env := range map[string]string{
+		ConfigKeyAgentRelayURL:     EnvAgentRelayURL,
+		ConfigKeyAgentName:         EnvAgentName,
+		ConfigKeyAgentTokenFile:    EnvAgentTokenFile,
+		ConfigKeyAgentIdentityFile: EnvAgentIdentityFile,
+		ConfigKeyAgentLogLevel:     EnvAgentLogLevel,
+	} {
+		_ = v.BindEnv(key, env)
+	}
+	v.SetDefault(ConfigKeyAgentLogLevel, DefaultLogLevel)
+	v.SetDefault(ConfigKeyAgentLogFormat, DefaultLogFormat)
+	v.SetDefault(ConfigKeyAgentLogOutput, DefaultLogOutput)
+	if err := readConfigFile(v); err != nil {
+		return nil, err
+	}
+	fc := &AgentFileConfig{}
+	if err := v.Unmarshal(fc); err != nil {
+		return nil, fmt.Errorf("%s: %w", ErrMsgConfigLoad, err)
+	}
+	cfg := &fc.Agent
+	if err := cfg.resolve(); err != nil {
+		return nil, fmt.Errorf("%s: %w", ErrMsgConfigValidation, err)
+	}
+	return cfg, nil
+}
+
+func (c *AgentConfig) resolve() error {
+	if err := validator.New().Struct(c); err != nil {
+		return fmt.Errorf("%s: %w", ErrMsgConfigAgentRequired, err)
+	}
+	if err := ValidateName(c.AgentName); err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	c.home = home
+	c.RelayURL = strings.TrimRight(c.RelayURL, "/")
+
+	if len(c.AllowedRoots) == 0 {
+		c.AllowedRoots = map[string]string{RootKeyCode: DefaultRootCode, RootKeyTmp: DefaultRootTmp}
+	}
+	for k, p := range c.AllowedRoots {
+		if k != RootKeyCode && k != RootKeyTmp {
+			return fmt.Errorf("%s: %s", ErrMsgConfigRoots, k)
+		}
+		c.AllowedRoots[k] = ExpandHome(p, home)
+	}
+	if c.ManifestPath == "" {
+		c.ManifestPath = filepath.Join(home, DefaultAgentManifestRel)
+	} else {
+		c.ManifestPath = ExpandHome(c.ManifestPath, home)
+	}
+	c.TokenFile = ExpandHome(c.TokenFile, home)
+	c.IdentityFile = ExpandHome(c.IdentityFile, home)
+
+	tok, err := secretValue("", c.TokenFile)
+	if err != nil || tok == "" {
+		return fmt.Errorf("%s: %s", ErrMsgConfigTokenFile, c.TokenFile)
+	}
+	c.token = tok
+
+	info, err := os.Stat(c.IdentityFile)
+	if err != nil {
+		return fmt.Errorf("%s: %w", ErrMsgConfigIdentityFile, err)
+	}
+	if info.Mode().Perm()&SecretFilePermMask != 0 {
+		return fmt.Errorf("%s: %s", ErrMsgConfigIdentityPerm, c.IdentityFile)
+	}
+	f, err := os.Open(c.IdentityFile)
+	if err != nil {
+		return fmt.Errorf("%s: %w", ErrMsgConfigIdentityFile, err)
+	}
+	defer func() { _ = f.Close() }()
+	ids, err := age.ParseIdentities(bufio.NewReader(f))
+	if err != nil || len(ids) == 0 {
+		return fmt.Errorf("%s", ErrMsgConfigIdentity)
+	}
+	c.identity = ids[0]
 	return nil
 }
 
-// bindEnvVars explicitly binds environment variable names to nested viper keys.
-// Required because viper's AutomaticEnv does not reliably map prefixed env vars
-// to nested YAML keys.
-// BindEnv only errors with zero args; two-arg calls are infallible.
-func bindEnvVars(v *viper.Viper) {
-	_ = v.BindEnv(ConfigKeyListenPort, EnvListenPort)
-	_ = v.BindEnv(ConfigKeySecret, EnvSecret)
-	_ = v.BindEnv(ConfigKeySessionTTL, EnvSessionTTL)
-	_ = v.BindEnv(ConfigKeyRateLimitLogin, EnvRateLimitLogin)
-	_ = v.BindEnv(ConfigKeyRootDir, EnvRootDir)
-	_ = v.BindEnv(ConfigKeyReadonly, EnvReadonly)
-	_ = v.BindEnv(ConfigKeyMaxUploadBytes, EnvMaxUploadBytes)
-	_ = v.BindEnv(ConfigKeyAllowedExtensions, EnvAllowedExts)
-	_ = v.BindEnv(ConfigKeyAuditLogPath, EnvAuditLogPath)
-	_ = v.BindEnv(ConfigKeyLoggingLevel, EnvLoggingLevel)
-	_ = v.BindEnv(ConfigKeyLoggingFormat, EnvLoggingFormat)
-	_ = v.BindEnv(ConfigKeyLoggingOutput, EnvLoggingOutput)
-	_ = v.BindEnv(ConfigKeyLoggingNoLogPaths, EnvLoggingNoLogPaths)
-}
-
-// setDefaults sets default values for all config keys.
-func setDefaults(v *viper.Viper) {
-	v.SetDefault(ConfigKeyListenPort, DefaultListenPort)
-	v.SetDefault(ConfigKeySessionTTL, DefaultSessionTTL)
-	v.SetDefault(ConfigKeyRateLimitLogin, DefaultRateLimitLogin)
-	v.SetDefault(ConfigKeyRootDir, DefaultRootDir)
-	v.SetDefault(ConfigKeyReadonly, DefaultReadonly)
-	v.SetDefault(ConfigKeyMaxUploadBytes, DefaultMaxUploadBytes)
-	v.SetDefault(ConfigKeyAuditLogPath, DefaultAuditLogPath)
-	v.SetDefault(ConfigKeyLoggingLevel, DefaultLogLevel)
-	v.SetDefault(ConfigKeyLoggingFormat, DefaultLogFormat)
-	v.SetDefault(ConfigKeyLoggingOutput, DefaultLogOutput)
+// ExpandHome expands a leading "~" or "~/" to the given home directory.
+func ExpandHome(p, home string) string {
+	if p == HomeOnly {
+		return home
+	}
+	if strings.HasPrefix(p, HomePrefix) {
+		return filepath.Join(home, p[len(HomePrefix):])
+	}
+	return p
 }

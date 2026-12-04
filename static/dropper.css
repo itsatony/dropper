@@ -703,3 +703,24 @@ a.filelist-link:hover {
   border-radius: 0.25rem;
   transition: width 0.15s ease;
 }
+
+/* --- dropper 1.0 relay UI --- */
+.owner-email { color: var(--muted); font-size: 0.9rem; margin-right: 0.75rem; }
+.card { background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin: 1rem 0; box-shadow: var(--shadow); }
+.card h1, .card h2 { margin-bottom: 0.75rem; font-size: 1.15rem; }
+.banner { padding: 0.6rem 0.9rem; border-radius: var(--radius); margin: 0.5rem 0; border: 1px solid var(--border); }
+.banner-ok { border-color: var(--success); }
+.banner-error { border-color: var(--error); color: var(--error); }
+.upload-controls, .link-form { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin-bottom: 0.75rem; }
+.upload-controls label, .link-form label { display: flex; flex-direction: column; font-size: 0.85rem; gap: 0.2rem; }
+select, input[type="text"], input[type="number"], textarea, .link-form input { min-height: var(--touch-min); padding: 0.4rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); color: var(--fg); font: inherit; }
+textarea { width: 100%; }
+.link-url { width: 100%; font-family: monospace; }
+.table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; font-size: 0.9rem; }
+.table th, .table td { text-align: left; padding: 0.4rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.results { list-style: none; margin-top: 0.5rem; text-align: left; font-size: 0.9rem; }
+.results .err { color: var(--error); }
+.results .ok { color: var(--success); }
+.hint { color: var(--muted); font-size: 0.85rem; margin: 0.5rem 0; }
+.empty { color: var(--muted); }
+.share { max-width: 40rem; margin: 0 auto; }

@@ -1,0 +1,470 @@
+package dropper
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+)
+
+type ctxKey int
+
+const ctxOwner ctxKey = iota
+
+// ownerEmail returns the admitted owner of the request (empty if none).
+func ownerEmail(r *http.Request) string {
+	v, _ := r.Context().Value(ctxOwner).(string)
+	return v
+}
+
+// ownerAuth admits only requests with a valid signed session cookie. Browsers navigating
+// are redirected to /login; everything else gets 401.
+func (rl *Relay) ownerAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c, err := r.Cookie(SessionCookieName); err == nil {
+			if d, err := ParseSession(rl.cfg.Relay.SessionKeyBytes(), c.Value, rl.now()); err == nil {
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxOwner, d.Email)))
+				return
+			}
+		}
+		if r.Method == http.MethodGet && !strings.Contains(r.Header.Get(HeaderAccept), ContentTypeJSON) {
+			http.Redirect(w, r, RouteLogin, http.StatusSeeOther)
+			return
+		}
+		RespondError(w, http.StatusUnauthorized, ErrCodeUnauthorized, ErrMsgUnauthorized)
+	})
+}
+
+// --- OIDC routes ---
+
+func (rl *Relay) handleLogin(w http.ResponseWriter, r *http.Request) {
+	secure := rl.cfg.Relay.CookieSecure
+	u, flow, err := rl.oidc.Begin(r.Context(), rl.now())
+	if err != nil {
+		rl.logger.Error(LogMsgOIDCFailed, LogFieldError, err)
+		RespondError(w, http.StatusBadGateway, ErrCodeInternal, ErrMsgInternal)
+		return
+	}
+	val, err := SignValue(rl.cfg.Relay.SessionKeyBytes(), purposeFlow, flow)
+	if err != nil {
+		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+		return
+	}
+	http.SetCookie(w, flowCookie(val, secure))
+	http.Redirect(w, r, u, http.StatusSeeOther)
+}
+
+func (rl *Relay) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
+	secure := rl.cfg.Relay.CookieSecure
+	http.SetCookie(w, clearCookie(FlowCookieName, RouteOIDCCallback, secure, http.SameSiteLaxMode))
+	refuse := func(err error) {
+		rl.logger.Warn(LogMsgOwnerRefused, LogFieldIP, clientIP(r), LogFieldError, err)
+		e := AuditEntry{ClientIP: clientIP(r), Action: AuditActionLoginRefused, Path: RouteOIDCCallback, Error: err.Error()}
+		rl.audit.Log(e)
+		RespondError(w, http.StatusForbidden, ErrCodeForbidden, ErrMsgForbidden)
+	}
+	if r.URL.Query().Get(OIDCParamError) != "" {
+		refuse(fmt.Errorf("%w: idp error", ErrAdmission))
+		return
+	}
+	var flow FlowData
+	c, err := r.Cookie(FlowCookieName)
+	if err != nil || VerifyValue(rl.cfg.Relay.SessionKeyBytes(), purposeFlow, c.Value, &flow) != nil {
+		refuse(fmt.Errorf("%w: %s", ErrAdmission, ErrMsgFlowInvalid))
+		return
+	}
+	email, err := rl.oidc.Complete(r.Context(), &flow, r.URL.Query().Get(OIDCParamState), r.URL.Query().Get(OIDCParamCode), rl.now())
+	if err != nil {
+		if errors.Is(err, ErrAdmission) {
+			refuse(err)
+		} else {
+			rl.logger.Error(LogMsgOIDCFailed, LogFieldError, err)
+			RespondError(w, http.StatusBadGateway, ErrCodeInternal, ErrMsgInternal)
+		}
+		return
+	}
+	val, err := MintSession(rl.cfg.Relay.SessionKeyBytes(), email, rl.now())
+	if err != nil {
+		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+		return
+	}
+	http.SetCookie(w, sessionCookie(val, secure))
+	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLogin, Actor: email, Success: true})
+	rl.logger.Info(LogMsgOwnerAdmitted, LogFieldIP, clientIP(r))
+	// The session cookie is SameSite=Strict, so it is not sent on the redirect that
+	// continues a cross-site navigation. Hand over with a same-site page instead.
+	w.Header().Set(HeaderContentType, ContentTypeHTML)
+	w.Header().Set(HeaderCacheControl, ValueNoStore)
+	_, _ = io.WriteString(w, `<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><a href="/">continue</a>`)
+}
+
+func (rl *Relay) handleLogout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, clearCookie(SessionCookieName, CookiePath, rl.cfg.Relay.CookieSecure, http.SameSiteStrictMode))
+	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLogout, Actor: ownerEmail(r), Success: true})
+	http.Redirect(w, r, RouteLogin, http.StatusSeeOther)
+}
+
+// --- owner page ---
+
+// AgentView is one target machine on the owner page.
+type AgentView struct {
+	Name     string
+	Label    string
+	Online   bool
+	LastSeen string
+}
+
+// RootView is one selectable root.
+type RootView struct{ Key, Label string }
+
+// OwnerPage is the template data for the owner page.
+type OwnerPage struct {
+	Owner        string
+	Agents       []AgentView
+	Roots        []RootView
+	Batches      []BatchView
+	Links        []Link
+	Banner       string
+	Error        string
+	NewLinkURL   string
+	SpoolWarn    string
+	DeleteWindow string
+}
+
+func (rl *Relay) ownerPage(r *http.Request, mut func(*OwnerPage)) (*OwnerPage, error) {
+	now := rl.now()
+	seen, err := rl.store.AgentLastSeen()
+	if err != nil {
+		return nil, err
+	}
+	p := &OwnerPage{
+		Owner:        ownerEmail(r),
+		Roots:        []RootView{{RootKeyCode, RootLabelCode}, {RootKeyTmp, RootLabelTmp}},
+		DeleteWindow: rl.cfg.Relay.DeleteWindowDuration().String(),
+	}
+	for _, a := range rl.cfg.Relay.Agents {
+		v := AgentView{Name: a.Name, Label: a.Label, LastSeen: LastSeenNever}
+		if t, ok := seen[a.Name]; ok {
+			v.Online = now.Sub(t) < AgentOnlineThreshold
+			v.LastSeen = t.UTC().Format(ModTimeDisplay)
+		}
+		p.Agents = append(p.Agents, v)
+	}
+	if p.Batches, err = rl.store.RecentBatches(p.Owner, now.Add(-rl.cfg.Relay.DeleteWindowDuration())); err != nil {
+		return nil, err
+	}
+	if p.Links, err = rl.store.ListLinks(); err != nil {
+		return nil, err
+	}
+	if _, oldest, err := rl.store.SpoolStats(now); err == nil && oldest > SpoolOldestWarnAge {
+		p.SpoolWarn = fmt.Sprintf("Undelivered files are waiting for %s", oldest.Round(time.Minute))
+	}
+	if mut != nil {
+		mut(p)
+	}
+	return p, nil
+}
+
+func (rl *Relay) renderOwner(w http.ResponseWriter, r *http.Request, status int, mut func(*OwnerPage)) {
+	p, err := rl.ownerPage(r, mut)
+	if err == nil {
+		err = rl.ts.RenderPage(w, PageOwner, status, p)
+	}
+	if err != nil {
+		rl.logger.Error(LogMsgInternalError, LogFieldError, err)
+		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+	}
+}
+
+func (rl *Relay) handleOwnerPage(w http.ResponseWriter, r *http.Request) {
+	rl.renderOwner(w, r, http.StatusOK, nil)
+}
+
+// --- uploads ---
+
+// UploadFileResult is the outcome of one file in an upload request.
+type UploadFileResult struct {
+	Name   string `json:"name"`
+	Size   int64  `json:"size,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// UploadResponse is the JSON response of an upload.
+type UploadResponse struct {
+	Batch    string             `json:"batch,omitempty"`
+	Subdir   string             `json:"subdir,omitempty"`
+	Accepted int                `json:"accepted"`
+	Refused  int                `json:"refused"`
+	Results  []UploadFileResult `json:"results"`
+}
+
+// rawPartFilename extracts the filename of a multipart part WITHOUT Go's filepath.Base
+// rewriting (Part.FileName would silently turn "a/b" into "b"). A backslash anywhere in
+// the header is refused, because the quoted-string parser would silently drop it.
+func rawPartFilename(h textproto.MIMEHeader) (name string, isFile bool, err error) {
+	cd := h.Get(HeaderContentDisp)
+	if cd == "" {
+		return "", false, nil
+	}
+	if strings.Contains(cd, `\`) {
+		return "", true, fmt.Errorf("%w: %s", ErrInvalidName, NameErrBackslash)
+	}
+	_, params, perr := mime.ParseMediaType(cd)
+	if perr != nil {
+		return "", true, fmt.Errorf("%w: %s", ErrInvalidName, perr.Error())
+	}
+	fn, ok := params[DispositionFilenameKey]
+	if !ok {
+		return "", false, nil
+	}
+	return fn, true, nil
+}
+
+func parseIntDefault(s string, def int64) (int64, bool) {
+	if strings.TrimSpace(s) == "" {
+		return def, true
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	return n, err == nil
+}
+
+func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
+	rc := &rl.cfg.Relay
+	target := r.URL.Query().Get(QueryParamTarget)
+	root := r.URL.Query().Get(QueryParamRoot)
+	agent, ok := rc.AgentByName(target)
+	if !ok {
+		RespondError(w, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgUnknownTarget)
+		return
+	}
+	if !IsValidRootKey(root) {
+		RespondError(w, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgUnknownRoot)
+		return
+	}
+	if !strings.HasPrefix(r.Header.Get(HeaderContentType), MultipartFormPrefix) {
+		RespondError(w, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgNotMultipart)
+		return
+	}
+	now := rl.now()
+	id, err := NewBatchID(now)
+	if err != nil {
+		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+		return
+	}
+	owner := ownerEmail(r)
+	batch := &Batch{ID: id, Target: target, Root: root, Subdir: id, Kind: BatchKindOwner, CreatedAt: now.UTC(), Creator: owner, State: BatchStateActive}
+
+	r.Body = http.MaxBytesReader(w, r.Body, rc.MaxBatchBytes)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		RespondError(w, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgNotMultipart)
+		return
+	}
+	resp := &UploadResponse{Results: []UploadFileResult{}}
+	seen := map[string]bool{}
+	created := false
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			rl.respondIngestError(w, err, resp)
+			return
+		}
+		name, isFile, nerr := rawPartFilename(part.Header)
+		if !isFile || part.FormName() != FormFieldFiles {
+			_ = part.Close()
+			continue
+		}
+		res := UploadFileResult{Name: name}
+		switch {
+		case nerr != nil:
+			res.Error = nerr.Error()
+		default:
+			if verr := ValidateName(name); verr != nil {
+				res.Error = verr.Error()
+			} else if seen[name] {
+				res.Error = ErrMsgNameDuplicate
+			}
+		}
+		if res.Error != "" {
+			rl.refuseFile(r, resp, res, batch, AuditActionUploadRefused)
+			_ = part.Close()
+			continue
+		}
+		seen[name] = true
+		fileID, _ := RandomHex(RandomIDBytes)
+		rcpt := agent.recipient
+		sr, serr := rl.spool.Store(fileID, limitedPart(w, part, rc.MaxUploadBytes), rcpt)
+		if serr != nil {
+			var mbe *http.MaxBytesError
+			if errors.As(serr, &mbe) {
+				res.Error = ErrMsgFileTooLarge
+				rl.refuseFile(r, resp, res, batch, AuditActionUploadRefused)
+				_ = part.Close()
+				continue
+			}
+			rl.respondIngestError(w, serr, resp)
+			return
+		}
+		if !created {
+			if err := rl.store.CreateBatch(*batch); err != nil {
+				rl.spool.Remove(sr.Name)
+				rl.logger.Error(LogMsgInternalError, LogFieldError, err)
+				RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+				return
+			}
+			created = true
+			resp.Batch, resp.Subdir = batch.ID, batch.Subdir
+		}
+		cmdID, _ := RandomHex(RandomIDBytes)
+		frec := FileRec{ID: fileID, BatchID: batch.ID, Name: name, Size: sr.Size, SHA256: sr.SHA256,
+			SpoolPath: sr.Name, CipherSize: sr.CipherSize, CreatedAt: rl.now().UTC()}
+		if err := rl.store.AddFileAndDeliver(batch, frec, cmdID); err != nil {
+			rl.spool.Remove(sr.Name)
+			res.Error = ErrMsgInternal
+			if errors.Is(err, ErrNameExists) {
+				res.Error = ErrMsgNameExists
+			}
+			rl.refuseFile(r, resp, res, batch, AuditActionUploadRefused)
+			continue
+		}
+		res.Size, res.SHA256 = sr.Size, sr.SHA256
+		resp.Results = append(resp.Results, res)
+		resp.Accepted++
+		UploadsTotal.Inc()
+		UploadBytesTotal.Add(float64(sr.Size))
+		size := sr.Size
+		rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionUpload, Path: batch.Root + "/" + batch.Subdir + "/" + name,
+			FileSize: &size, Actor: owner, Target: target, BatchID: batch.ID, Success: true})
+	}
+	status := http.StatusOK
+	if resp.Accepted == 0 {
+		status = http.StatusUnprocessableEntity
+		if len(resp.Results) == 0 {
+			status = http.StatusBadRequest
+			resp.Results = append(resp.Results, UploadFileResult{Error: ErrMsgNoFiles})
+		}
+	}
+	RespondJSON(w, status, resp)
+}
+
+// limitedPart caps one part at max bytes with http.MaxBytesReader (per-file limit).
+func limitedPart(w http.ResponseWriter, part *multipart.Part, max int64) io.Reader {
+	return http.MaxBytesReader(w, part, max)
+}
+
+func (rl *Relay) refuseFile(r *http.Request, resp *UploadResponse, res UploadFileResult, b *Batch, action string) {
+	resp.Results = append(resp.Results, res)
+	resp.Refused++
+	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: action, Path: res.Name, Error: res.Error, Target: b.Target, BatchID: b.ID, LinkID: b.LinkID})
+	rl.logger.Info(LogMsgUploadRejected, LogFieldBatch, b.ID)
+}
+
+func (rl *Relay) respondIngestError(w http.ResponseWriter, err error, resp *UploadResponse) {
+	var mbe *http.MaxBytesError
+	if errors.As(err, &mbe) {
+		RespondError(w, http.StatusRequestEntityTooLarge, ErrCodeTooLarge, ErrMsgFileTooLarge)
+		return
+	}
+	rl.logger.Warn(LogMsgUploadRejected, LogFieldError, err)
+	RespondError(w, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgMalformedMultipart)
+}
+
+// --- batch delete ---
+
+func (rl *Relay) handleBatchDelete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, URLParamID)
+	owner := ownerEmail(r)
+	cmdID, _ := RandomHex(RandomIDBytes)
+	plan, err := rl.store.DeleteBatch(id, owner, rl.now(), rl.cfg.Relay.DeleteWindowDuration(), cmdID)
+	switch {
+	case errors.Is(err, ErrStoreNotFound):
+		RespondError(w, http.StatusNotFound, ErrCodeNotFound, ErrMsgBatchNotFound)
+		return
+	case errors.Is(err, ErrNotDeletable):
+		RespondError(w, http.StatusConflict, ErrCodeConflict, ErrMsgBatchNotDeletable)
+		return
+	case err != nil:
+		rl.logger.Error(LogMsgInternalError, LogFieldError, err)
+		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+		return
+	}
+	for _, p := range plan.SpoolPaths {
+		rl.spool.Remove(p)
+	}
+	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionBatchDelete, Actor: owner, BatchID: id, Success: true})
+	if strings.Contains(r.Header.Get(HeaderAccept), ContentTypeJSON) {
+		RespondOK(w, map[string]any{"batch": id, "agent_notified": plan.EnqueuedAgent})
+		return
+	}
+	http.Redirect(w, r, RouteRoot, http.StatusSeeOther)
+}
+
+// --- links ---
+
+func (rl *Relay) handleLinkCreate(w http.ResponseWriter, r *http.Request) {
+	rc := &rl.cfg.Relay
+	r.Body = http.MaxBytesReader(w, r.Body, MaxFormBytes)
+	if err := r.ParseForm(); err != nil {
+		RespondError(w, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgBadRequest)
+		return
+	}
+	f := r.PostForm
+	num := func(key string, def int64) int64 {
+		n, ok := parseIntDefault(f.Get(key), def)
+		if !ok {
+			return -1
+		}
+		return n
+	}
+	p := LinkParams{
+		Kind: f.Get(FormFieldKind), Target: f.Get(FormFieldMachine), Root: f.Get(FormFieldRoot),
+		Subdir: f.Get(FormFieldSubdir), Label: f.Get(FormFieldLabel),
+		MaxFileBytes:   num(FormFieldMaxSize, int64(DefaultLinkMaxFileBytes/BytesPerMiB)) * BytesPerMiB,
+		MaxFiles:       int(num(FormFieldMaxCnt, DefaultLinkMaxFiles)),
+		MaxTotalBytes:  num(FormFieldMaxTot, 0) * BytesPerMiB,
+		MaxTextLen:     int(num(FormFieldMaxText, int64(DefaultTextMaxLen/BytesPerKiB)) * BytesPerKiB),
+		MaxSubmissions: int(num(FormFieldMaxSubm, DefaultTextMaxSubmissions)),
+		Expiry:         time.Duration(num(FormFieldExpiry, int64(DefaultLinkExpiry/time.Hour/HoursPerDay))) * HoursPerDay * time.Hour,
+	}
+	owner := ownerEmail(r)
+	link, batch, token, err := BuildLink(p, rl.now().UTC(), owner, rc.MaxUploadBytes, func(n string) bool { _, ok := rc.AgentByName(n); return ok })
+	if err != nil {
+		rl.renderOwner(w, r, http.StatusBadRequest, func(pg *OwnerPage) { pg.Error = err.Error() })
+		return
+	}
+	if err := rl.store.CreateLink(*link, *batch); err != nil {
+		rl.logger.Error(LogMsgInternalError, LogFieldError, err)
+		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+		return
+	}
+	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLinkCreate, Actor: owner, Target: link.Target, LinkID: link.ID, Path: link.Root + "/" + link.Subdir, Success: true})
+	url := rc.PublicURL + RouteSharePrefix + token
+	rl.renderOwner(w, r, http.StatusOK, func(pg *OwnerPage) { pg.NewLinkURL = url })
+}
+
+func (rl *Relay) handleLinkRevoke(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, URLParamID)
+	if err := rl.store.RevokeLink(id); err != nil {
+		if errors.Is(err, ErrLinkNotFound) {
+			RespondError(w, http.StatusNotFound, ErrCodeNotFound, ErrMsgLinkNotFound)
+			return
+		}
+		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+		return
+	}
+	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLinkRevoke, Actor: ownerEmail(r), LinkID: id, Success: true})
+	http.Redirect(w, r, RouteRoot, http.StatusSeeOther)
+}
