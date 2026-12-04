@@ -39,7 +39,7 @@ func ValidateName(name string) error {
 		return fmt.Errorf("%w: %s", ErrInvalidName, NameErrBackslash)
 	}
 	for _, r := range name {
-		if r == 0 || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+		if r == 0 || unicode.IsControl(r) || isSpoofingRune(r) {
 			return fmt.Errorf("%w: %s", ErrInvalidName, NameErrControl)
 		}
 	}
@@ -83,4 +83,18 @@ func RandomHex(n int) (string, error) {
 		return "", fmt.Errorf("%s: %w", ErrMsgRandom, err)
 	}
 	return fmt.Sprintf("%x", buf), nil
+}
+
+// isSpoofingRune reports the characters that can make a name display differently from its
+// bytes: bidi controls (U+061C, U+200E/F, U+202A-E, U+2066-9), the line/paragraph
+// separators U+2028/2029 and the BOM U+FEFF. Other format characters (ZWJ, ZWNJ, variation
+// selectors) are legitimate in emoji and scripts and are kept.
+func isSpoofingRune(r rune) bool {
+	switch {
+	case r == 0x061C, r == 0x200E, r == 0x200F, r == 0x2028, r == 0x2029, r == 0xFEFF:
+		return true
+	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	return false
 }
