@@ -43,6 +43,8 @@ drop-zone server, the pre-shared-secret login and the browse/rename UI are gone.
 
 - Every `/agent/v1` request has a read deadline until an authenticated GET; uploads have an absolute ceiling; audit reopen swaps the new handle in before closing the old one (race-free); orphan sweep limited to spool-named files; `spool_dir` guarded; abort after accepted files answers 200
 
+- Declared Content-Length above the cap is rejected with 413 up front; the upload deadline clamps the declared length to the cap, is overflow-safe and bounded by `max_upload_duration` (default 2h)
+
 ### Changed
 - Configuration moved from `dropper:` to `relay:` / `agent:` sections; secrets only via files or environment
 - Request logs carry the route pattern instead of the raw path (share tokens never reach logs)

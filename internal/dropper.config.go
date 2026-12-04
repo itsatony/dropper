@@ -31,6 +31,7 @@ type RelayConfig struct {
 	AuditLogPath       string        `mapstructure:"audit_log_path"`
 	MaxUploadBytes     int64         `mapstructure:"max_upload_bytes" validate:"required,min=1024"`
 	MaxBatchBytes      int64         `mapstructure:"max_batch_bytes" validate:"required,min=1024"`
+	MaxUploadDuration  string        `mapstructure:"max_upload_duration" validate:"required"`
 	DeleteWindow       string        `mapstructure:"delete_window" validate:"required"`
 	SpoolTTL           string        `mapstructure:"spool_ttl" validate:"required"`
 	RateLimitShare     int           `mapstructure:"rate_limit_share" validate:"required,min=1,max=10000"`
@@ -50,6 +51,7 @@ type RelayConfig struct {
 	// Resolved at load time (not from YAML).
 	sessionKey    []byte
 	deleteWindow  time.Duration
+	uploadHardMax time.Duration
 	spoolTTL      time.Duration
 	textRecipient age.Recipient
 	trustedNets   []*net.IPNet
@@ -179,6 +181,9 @@ func (c *RelayConfig) resolve() error {
 	if c.deleteWindow, err = time.ParseDuration(c.DeleteWindow); err != nil {
 		return fmt.Errorf("%s: delete_window: %w", ErrMsgConfigDuration, err)
 	}
+	if c.uploadHardMax, err = time.ParseDuration(c.MaxUploadDuration); err != nil || c.uploadHardMax <= 0 {
+		return fmt.Errorf("%s: max_upload_duration", ErrMsgConfigDuration)
+	}
 	if c.spoolTTL, err = time.ParseDuration(c.SpoolTTL); err != nil {
 		return fmt.Errorf("%s: spool_ttl: %w", ErrMsgConfigDuration, err)
 	}
@@ -280,6 +285,7 @@ func setRelayDefaults(v *viper.Viper) {
 	v.SetDefault(ConfigKeyRelayMaxUploadBytes, DefaultMaxUploadBytes)
 	v.SetDefault(ConfigKeyRelayMaxBatchBytes, DefaultMaxBatchBytes)
 	v.SetDefault(ConfigKeyRelayDeleteWindow, DefaultDeleteWindow)
+	v.SetDefault(ConfigKeyRelayMaxUploadDuration, DefaultMaxUploadDuration)
 	v.SetDefault(ConfigKeyRelaySpoolTTL, DefaultSpoolTTL)
 	v.SetDefault(ConfigKeyRelayRateLimitShare, DefaultRateLimitShare)
 	v.SetDefault(ConfigKeyRelayCookieSecure, DefaultCookieSecure)

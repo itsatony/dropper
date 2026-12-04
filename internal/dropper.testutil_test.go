@@ -110,7 +110,7 @@ func newTestRelay(t *testing.T) *testEnv {
 	env.textID, err = age.GenerateX25519Identity()
 	require.NoError(t, err)
 	rc := RelayConfig{
-		ListenPort: 1, ListenAddr: "127.0.0.1", MaxSpoolBytes: 1 << 30, MaxPartsPerRequest: 200, PublicURL: "https://drop.example.test", StateDir: env.stateDir,
+		ListenPort: 1, MaxUploadDuration: "2h", ListenAddr: "127.0.0.1", MaxSpoolBytes: 1 << 30, MaxPartsPerRequest: 200, PublicURL: "https://drop.example.test", StateDir: env.stateDir,
 		MaxUploadBytes: 8 << 20, MaxBatchBytes: 64 << 20, DeleteWindow: "24h", SpoolTTL: "168h",
 		RateLimitShare: 1000, SessionKey: testSessKey, CookieSecure: false,
 		TextRecipient: env.textID.Recipient().String(),

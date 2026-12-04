@@ -107,6 +107,10 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 	if link.MaxTotalBytes > 0 && link.MaxTotalBytes-link.UsedBytes+MaxMultipartOverhead < bodyCap {
 		bodyCap = link.MaxTotalBytes - link.UsedBytes + MaxMultipartOverhead
 	}
+	if r.ContentLength > bodyCap {
+		RespondError(w, http.StatusRequestEntityTooLarge, ErrCodeTooLarge, ErrMsgRequestTooLarge)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, bodyCap)
 	mr, err := r.MultipartReader()
 	if err != nil {

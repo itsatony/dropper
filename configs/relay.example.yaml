@@ -13,6 +13,7 @@ relay:
   max_parts_per_request: 200              # multipart parts per owner upload request
   max_upload_bytes: 2147483648            # per file (2 GiB); also the ceiling for share links
   max_batch_bytes: 17179869184            # per owner upload request (16 GiB)
+  max_upload_duration: "2h"               # hard cap on how long one upload body may take
   delete_window: "24h"                    # how long the owner can delete a batch he uploaded
   spool_ttl: "168h"                       # undelivered files are purged after this (7 d)
   rate_limit_share: 30                    # share-page requests per minute per IP

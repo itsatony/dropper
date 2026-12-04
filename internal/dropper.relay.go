@@ -43,6 +43,7 @@ type Relay struct {
 	readTimeout   time.Duration
 	uploadIdle    time.Duration
 	uploadCeiling time.Duration
+	uploadHardMax time.Duration
 
 	msrv       *http.Server
 	gate       spoolGate
@@ -58,7 +59,7 @@ type RelayOptions struct {
 	Now      func() time.Time
 	WorkTick time.Duration
 	// ReadTimeout, UploadIdle and UploadCeiling override the defaults (tests).
-	ReadTimeout, UploadIdle, UploadCeiling time.Duration
+	ReadTimeout, UploadIdle, UploadCeiling, UploadHardMax time.Duration
 }
 
 // NewRelay wires the relay: state, spool, audit, templates, routes and middleware.
@@ -98,6 +99,10 @@ func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts
 		rl.now = time.Now
 	}
 	rl.readTimeout, rl.uploadIdle, rl.uploadCeiling = opts.ReadTimeout, opts.UploadIdle, opts.UploadCeiling
+	rl.uploadHardMax = opts.UploadHardMax
+	if rl.uploadHardMax <= 0 {
+		rl.uploadHardMax = cfg.Relay.uploadHardMax
+	}
 	if rl.readTimeout <= 0 {
 		rl.readTimeout = RequestReadTimeout
 	}
@@ -434,14 +439,23 @@ func (b *idleBody) Read(p []byte) (int, error) {
 
 func (b *idleBody) Close() error { return b.body.Close() }
 
-// uploadCeiling is the absolute time allowed for an upload body: at least the configured
-// minimum (10 min), or the declared size at a floor of 50 KiB/s, whichever is longer.
-func (rl *Relay) absoluteUploadDeadline(r *http.Request) time.Time {
+// absoluteUploadDeadline is the absolute time allowed for an upload body: at least the
+// minimum ceiling, or the declared size at a floor of 50 KiB/s, but NEVER more than the hard
+// maximum. The declared length is client-controlled, so it is clamped to maxBody before use
+// and the arithmetic is done in seconds (no Duration overflow).
+func (rl *Relay) absoluteUploadDeadline(r *http.Request, maxBody int64) time.Time {
 	total := rl.uploadCeiling
-	if r.ContentLength > 0 {
-		if need := time.Duration(r.ContentLength/UploadMinRate) * time.Second; need > total {
+	if n := min(r.ContentLength, maxBody); n > 0 {
+		secs := n / UploadMinRate
+		if hard := int64(rl.uploadHardMax / time.Second); secs > hard {
+			secs = hard
+		}
+		if need := time.Duration(secs) * time.Second; need > total {
 			total = need
 		}
+	}
+	if total > rl.uploadHardMax {
+		total = rl.uploadHardMax
 	}
 	return time.Now().Add(total)
 }
@@ -454,7 +468,13 @@ func (rl *Relay) readDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
 		if r.Method == http.MethodPost && (r.URL.Path == RouteUploads || strings.HasPrefix(r.URL.Path, RouteSharePrefix)) {
-			r.Body = &idleBody{rc: rc, body: r.Body, idle: rl.uploadIdle, absolute: rl.absoluteUploadDeadline(r)}
+			maxBody := rl.cfg.Relay.MaxBatchBytes
+			if r.ContentLength > maxBody { // the declared size alone is already too large
+				w.Header().Set("Connection", "close")
+				RespondError(w, http.StatusRequestEntityTooLarge, ErrCodeTooLarge, ErrMsgRequestTooLarge)
+				return
+			}
+			r.Body = &idleBody{rc: rc, body: r.Body, idle: rl.uploadIdle, absolute: rl.absoluteUploadDeadline(r, maxBody)}
 		} else {
 			_ = rc.SetReadDeadline(time.Now().Add(rl.readTimeout))
 		}

@@ -3,6 +3,7 @@ package dropper
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -421,4 +422,43 @@ func TestAuditReopenIsRaceFreeAndLosesNothing(t *testing.T) {
 	require.NoError(t, al.Close())
 	raw, _ := os.ReadFile(path)
 	assert.Equal(t, writers*each, strings.Count(string(raw), "\n"), "no entry lost across reopen")
+}
+
+func TestHugeDeclaredContentLengthRejectedUpFront(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	for _, path := range []string{"/uploads?target=" + testAgentA + "&root=" + RootKeyCode, RouteSharePrefix + "whatever"} {
+		c := rawConn(t, e)
+		_, err := c.Write([]byte("POST " + path + " HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=zz\r\nContent-Length: 1152921504606846976\r\nCookie: " + SessionCookieName + "=" + e.cookie.Value + "\r\n\r\n"))
+		require.NoError(t, err)
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 512)
+		n, err := c.Read(buf)
+		require.NoError(t, err, "answered immediately, without waiting for a body")
+		assert.Contains(t, string(buf[:n]), "413", path)
+	}
+}
+
+func TestAbsoluteUploadDeadlineIsClampedAndOverflowSafe(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{UploadHardMax: time.Hour})
+	rl := e.relay
+	limit := e.cfg.Relay.MaxBatchBytes
+	for _, cl := range []int64{-1, 0, 1, 1 << 20, limit, limit + 1, math.MaxInt64} {
+		r := &http.Request{ContentLength: cl}
+		d := time.Until(rl.absoluteUploadDeadline(r, limit))
+		assert.LessOrEqual(t, d, time.Hour+time.Second, "never beyond the hard maximum (declared %d)", cl)
+		assert.Greater(t, d, 0*time.Second, "declared %d", cl)
+	}
+	small := time.Until(rl.absoluteUploadDeadline(&http.Request{ContentLength: 1 << 20}, limit))
+	big := time.Until(rl.absoluteUploadDeadline(&http.Request{ContentLength: limit}, limit))
+	assert.LessOrEqual(t, small, big)
+}
+
+func TestMaxUploadDurationConfig(t *testing.T) {
+	cfg, err := LoadConfig(relayYAML(t, t.TempDir(), nil))
+	require.NoError(t, err)
+	assert.Equal(t, 2*time.Hour, cfg.Relay.uploadHardMax)
+	_, err = LoadConfig(relayYAML(t, t.TempDir(), func(y string) string { return strings.Replace(y, "oidc:", "max_upload_duration: soon\n  oidc:", 1) }))
+	assert.Error(t, err)
 }
