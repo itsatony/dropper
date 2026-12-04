@@ -38,6 +38,7 @@ type manifestBatch struct {
 	Subdir  string
 	Created bool
 	Files   map[string]manifestFile
+	Temps   map[string]bool
 }
 
 // Manifest records every subdir and file the agent wrote. A batch can only be deleted
@@ -80,10 +81,14 @@ func OpenManifest(path string, logger *slog.Logger) (*Manifest, error) {
 func (m *Manifest) apply(rec ManifestRecord) {
 	switch rec.Op {
 	case ManifestOpBatch:
-		m.batches[rec.Batch] = &manifestBatch{Root: rec.Root, Subdir: rec.Subdir, Created: rec.Created, Files: map[string]manifestFile{}}
+		m.batches[rec.Batch] = &manifestBatch{Root: rec.Root, Subdir: rec.Subdir, Created: rec.Created, Files: map[string]manifestFile{}, Temps: map[string]bool{}}
 	case ManifestOpFile:
 		if b := m.batches[rec.Batch]; b != nil {
 			b.Files[rec.Name] = manifestFile{SHA256: rec.SHA256, Size: rec.Size, MtimeNS: rec.MtimeNS}
+		}
+	case ManifestOpTemp:
+		if b := m.batches[rec.Batch]; b != nil {
+			b.Temps[rec.Name] = true
 		}
 	case ManifestOpAdopt:
 		if b := m.batches[rec.Batch]; b != nil {
@@ -128,6 +133,13 @@ func (m *Manifest) RecordFile(batch, name, sha string, size, mtimeNS int64) erro
 	return m.append(ManifestRecord{Op: ManifestOpFile, Batch: batch, Name: name, SHA256: sha, Size: size, MtimeNS: mtimeNS})
 }
 
+// RecordTemp records the exact name of a temp file the agent is about to create.
+func (m *Manifest) RecordTemp(batch, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.append(ManifestRecord{Op: ManifestOpTemp, Batch: batch, Name: name})
+}
+
 // RecordDeleted records that a batch was removed.
 func (m *Manifest) RecordDeleted(batch string) error {
 	m.mu.Lock()
@@ -143,9 +155,12 @@ func (m *Manifest) Batch(id string) *manifestBatch {
 	if b == nil {
 		return nil
 	}
-	cp := &manifestBatch{Root: b.Root, Subdir: b.Subdir, Created: b.Created, Files: make(map[string]manifestFile, len(b.Files))}
+	cp := &manifestBatch{Root: b.Root, Subdir: b.Subdir, Created: b.Created, Files: make(map[string]manifestFile, len(b.Files)), Temps: make(map[string]bool, len(b.Temps))}
 	for k, v := range b.Files {
 		cp.Files[k] = v
+	}
+	for k := range b.Temps {
+		cp.Temps[k] = true
 	}
 	return cp
 }
@@ -158,6 +173,9 @@ func (m *Manifest) RecordedInFolder(root, subdir string) map[string]bool {
 	for _, b := range m.batches {
 		if b.Root == root && b.Subdir == subdir {
 			for n := range b.Files {
+				out[n] = true
+			}
+			for n := range b.Temps {
 				out[n] = true
 			}
 		}

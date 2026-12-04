@@ -19,6 +19,8 @@ relay:
   # Only a socket peer inside these CIDRs may set the client IP via X-Real-IP (the proxy must
   # overwrite it, e.g. caddy {remote_host}). Anyone else is identified by the socket peer.
   trusted_proxies: ["127.0.0.1/32", "::1/128"]
+  # /metrics is NOT on the public listener; it is served here (empty disables).
+  metrics_listen: "127.0.0.1:9310"
   cookie_secure: true                     # keep true; false only for plain-http local development
 
   # Public age recipient for TEXT drops. Its private identity lives only in the owner's

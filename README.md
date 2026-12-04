@@ -32,7 +32,7 @@ browser --HTTPS--> relay  (owner UI after OIDC login, or /s/{token} share page)
 - **Share links** (`/s/{token}`): `files` links with a predefined subdir, max file size, max file count, optional total bytes, expiry (default 7 d, max 30 d); `text` links with a text box, max length (default 64 KiB), max submissions (default 1)
 - **Text drops are encrypted** to a separate age recipient whose private identity is only in your vault. Neither the relay nor the target machine can read them
 - Offline machines get their files when they return (spool is kept up to `spool_ttl`, default 7 d)
-- Prometheus metrics, JSON audit log of every action, `/healthz`, `/version`
+- Prometheus metrics (separate loopback listener), JSON audit log of every action, `/healthz`, `/version`
 
 ## Filename rule
 
@@ -44,7 +44,7 @@ browser --HTTPS--> relay  (owner UI after OIDC login, or /s/{token} share page)
 - **Share links:** 256-bit random token; only `sha256(token)` is stored; the token never appears in logs (request logs carry the route pattern). Per-IP rate limit, Origin/Referer CSRF check on POST, counters enforced in one SQLite transaction before a file or text is accepted.
 - **Agent API:** per-agent bearer token configured as sha256, constant-time compare. An agent only sees its own commands.
 - **Agent writes:** it never accepts a path from the relay, only batch id, root key (`code`/`tmp`), subdir name and file name, each validated again. Roots must be real directories (no symlinks) owned by the agent user and not group/world writable. Subdirs and files are opened relative to directory file descriptors with `O_NOFOLLOW`; a new batch subdir is created exclusively; the final rename is `renameat2(RENAME_NOREPLACE)` (link+unlink fallback), so nothing is ever overwritten.
-- **Client IP:** only a socket peer inside `trusted_proxies` (default loopback) may supply the client IP, via a single `X-Real-IP` (the proxy must overwrite it); `X-Forwarded-For` and `True-Client-IP` are ignored, so spoofed headers cannot dodge per-IP rate limits. Bind the relay to loopback behind your TLS proxy. Keep `/metrics` internal (404 it at the proxy).
+- **Client IP:** only a socket peer inside `trusted_proxies` (default loopback) may supply the client IP, via a single `X-Real-IP` (the proxy must overwrite it); `X-Forwarded-For` and `True-Client-IP` are ignored, so spoofed headers cannot dodge per-IP rate limits. Bind the relay to loopback behind your TLS proxy. `/metrics` is served only on `metrics_listen` (default `127.0.0.1:9310`, empty disables), never on the public listener; `/healthz` and `/version` stay public.
 
 ## Install
 

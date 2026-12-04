@@ -29,6 +29,8 @@ func ValidateName(name string) error {
 		return fmt.Errorf("%w: %s", ErrInvalidName, NameErrTooLong)
 	case !utf8.ValidString(name):
 		return fmt.Errorf("%w: %s", ErrInvalidName, NameErrUTF8)
+	case strings.HasPrefix(name, TempFilePrefix):
+		return fmt.Errorf("%w: %s", ErrInvalidName, NameErrReserved)
 	case name == NameDot || name == NameDotDot:
 		return fmt.Errorf("%w: %s", ErrInvalidName, NameErrDot)
 	case strings.ContainsRune(name, '/'):

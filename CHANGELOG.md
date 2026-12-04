@@ -30,6 +30,9 @@ drop-zone server, the pre-shared-secret login and the browse/rename UI are gone.
 - Client IP comes from `X-Real-IP` only when the socket peer is in `trusted_proxies` (default loopback); chi RealIP removed
 - Sessions have a server-side record; logout (and `?all=1`) invalidates copied cookies; the owner email is re-checked on every request
 
+- `/metrics` moved to a separate `metrics_listen` listener (default 127.0.0.1:9310); not served publicly
+- Names starting with the reserved temp prefix are refused everywhere; agent delete removes only manifest-recorded files and temp names, any other entry (prefixed or not) is `foreign_content`
+
 ### Changed
 - Configuration moved from `dropper:` to `relay:` / `agent:` sections; secrets only via files or environment
 - Request logs carry the route pattern instead of the raw path (share tokens never reach logs)

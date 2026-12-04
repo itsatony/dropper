@@ -273,3 +273,28 @@ func TestManifestPersistsAcrossRestart(t *testing.T) {
 	assert.Equal(t, AckStatusOK, w2.Delete(WorkCommand{Kind: CmdKindDelete, BatchID: "b1"}).Status)
 	assert.NoDirExists(t, filepath.Join(e.code, "s1"))
 }
+
+func TestWriterPrefixedForeignFileBlocksDelete(t *testing.T) {
+	e := newWriterEnv(t)
+	require.Equal(t, AckStatusOK, e.deliver("b1", "s1", "a", []byte("a"), true).Status)
+	sub := filepath.Join(e.code, "s1")
+	foreign := filepath.Join(sub, TempFilePrefix+"someone-elses")
+	require.NoError(t, os.WriteFile(foreign, []byte("f"), 0o600))
+	res := e.w.Delete(WorkCommand{Kind: CmdKindDelete, BatchID: "b1"})
+	assert.Equal(t, AckStatusForeignContent, res.Status)
+	assert.FileExists(t, foreign)
+	assert.FileExists(t, filepath.Join(sub, "a"))
+	// the agent refuses such a name from the relay as well
+	assert.Equal(t, AckStatusRejected, e.deliver("b2", "s2", TempFilePrefix+"x", []byte("x"), true).Status)
+}
+
+func TestWriterDeleteRemovesOnlyRecordedTempLeftovers(t *testing.T) {
+	e := newWriterEnv(t)
+	require.Equal(t, AckStatusOK, e.deliver("b1", "s1", "a", []byte("a"), true).Status)
+	sub := filepath.Join(e.code, "s1")
+	require.NoError(t, e.m.RecordTemp("b1", TempFilePrefix+"crashed"))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, TempFilePrefix+"crashed"), []byte("partial"), 0o600))
+	res := e.w.Delete(WorkCommand{Kind: CmdKindDelete, BatchID: "b1"})
+	assert.Equal(t, AckStatusOK, res.Status, res.Detail)
+	assert.NoDirExists(t, sub)
+}

@@ -38,6 +38,7 @@ type RelayConfig struct {
 	SessionKeyFile string        `mapstructure:"session_key_file"`
 	CookieSecure   bool          `mapstructure:"cookie_secure"`
 	TrustedProxies []string      `mapstructure:"trusted_proxies"`
+	MetricsListen  string        `mapstructure:"metrics_listen"`
 	TextRecipient  string        `mapstructure:"text_recipient" validate:"required"`
 	OIDC           OIDCConfig    `mapstructure:"oidc" validate:"required"`
 	Agents         []AgentEntry  `mapstructure:"agents" validate:"required,min=1,dive"`
@@ -273,6 +274,7 @@ func setRelayDefaults(v *viper.Viper) {
 	v.SetDefault(ConfigKeyRelaySpoolTTL, DefaultSpoolTTL)
 	v.SetDefault(ConfigKeyRelayRateLimitShare, DefaultRateLimitShare)
 	v.SetDefault(ConfigKeyRelayCookieSecure, DefaultCookieSecure)
+	v.SetDefault(ConfigKeyRelayMetricsListen, DefaultMetricsListen)
 	v.SetDefault(ConfigKeyRelayTrustedProxies, []string{"127.0.0.1/32", "::1/128"})
 	v.SetDefault(ConfigKeyRelayOIDCRequiredRole, DefaultRequiredRealmRole)
 	v.SetDefault(ConfigKeyRelayLoggingLevel, DefaultLogLevel)

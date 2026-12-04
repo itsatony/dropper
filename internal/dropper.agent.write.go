@@ -133,6 +133,9 @@ func (w *Writer) Deliver(c WorkCommand, blob io.Reader) *AckResult {
 		return w.errAck(AckStatusError, err)
 	}
 	tmpName := TempFilePrefix + tmpRand
+	if err := w.manifest.RecordTemp(c.BatchID, tmpName); err != nil {
+		return w.errAck(AckStatusError, err)
+	}
 	tfd, err := unix.Openat(subFd, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, AgentTempMode)
 	if err != nil {
 		return w.errAck(AckStatusError, err)
@@ -283,7 +286,7 @@ func (w *Writer) Delete(c WorkCommand) *AckResult {
 	recorded := w.manifest.RecordedInFolder(b.Root, b.Subdir)
 	foreign := 0
 	for _, e := range entries {
-		if recorded[e.Name()] || strings.HasPrefix(e.Name(), TempFilePrefix) {
+		if recorded[e.Name()] {
 			continue
 		}
 		foreign++
@@ -303,7 +306,7 @@ func (w *Writer) Delete(c WorkCommand) *AckResult {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if _, ours := b.Files[name]; ours || strings.HasPrefix(name, TempFilePrefix) {
+		if _, ours := b.Files[name]; ours || b.Temps[name] {
 			if err := unix.Unlinkat(subFd, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 				return w.errAck(AckStatusError, err)
 			}

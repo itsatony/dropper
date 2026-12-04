@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -510,7 +512,15 @@ func TestMetricsExposeRelayGauges(t *testing.T) {
 	e.startAgent(testAgentA)
 	_, _ = e.ownerUpload(testAgentB, RootKeyCode, []uploadFile{{"w.txt", []byte("waiting")}})
 	time.Sleep(300 * time.Millisecond)
-	_, body := e.get(RouteMetrics, false)
+	code, _ := e.get(RouteMetrics, false)
+	assert.Equal(t, http.StatusNotFound, code, "/metrics is not on the public listener")
+	ms := httptest.NewServer(e.relay.metricsMux())
+	defer ms.Close()
+	resp, err := http.Get(ms.URL + RouteMetrics)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	body := string(raw)
 	for _, m := range []string{"dropper_spool_bytes", "dropper_spool_oldest_age_seconds", "dropper_agent_last_seen_timestamp_seconds", "dropper_deliveries_total", "dropper_link_uses_total"} {
 		assert.Contains(t, body, m)
 	}
@@ -662,4 +672,18 @@ func TestSessionForOtherEmailRejectedEvenIfSigned(t *testing.T) {
 	e.cookie.Value = v
 	code, _ = e.get(RouteRoot, true)
 	assert.Equal(t, http.StatusSeeOther, code)
+}
+
+func TestReservedTempPrefixRefusedEverywhere(t *testing.T) {
+	assert.Error(t, ValidateName(TempFilePrefix+"abc"))
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	code, resp := e.ownerUpload(testAgentA, RootKeyCode, []uploadFile{{TempFilePrefix + "x", []byte("1")}, {"ok", []byte("2")}})
+	assert.Equal(t, http.StatusOK, code)
+	assert.Equal(t, 1, resp.Refused)
+	token, _ := e.createLink(map[string]string{"kind": "files", "machine": testAgentA, "root": RootKeyCode, "subdir": "s", "max_file_mib": "1", "max_files": "3", "expiry_days": "1"})
+	_, sr := e.shareUpload(token, []uploadFile{{TempFilePrefix + "y", []byte("1")}})
+	assert.Equal(t, 1, sr.Refused)
+	c, _ := e.ownerPost(RouteLinks, map[string]string{"kind": "files", "machine": testAgentA, "root": RootKeyCode, "subdir": TempFilePrefix + "d", "max_file_mib": "1", "max_files": "1", "expiry_days": "1"})
+	assert.Equal(t, http.StatusBadRequest, c)
 }

@@ -35,6 +35,7 @@ type Relay struct {
 	now      func() time.Time
 	workTick time.Duration
 
+	msrv     *http.Server
 	stopOnce sync.Once
 	stop     chan struct{}
 	wg       sync.WaitGroup
@@ -113,7 +114,6 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 
 	r.Get(RouteHealthz, rl.handleHealthz)
 	r.Handle(RouteVersion, version.Handler())
-	r.Handle(RouteMetrics, MetricsHandler())
 	if staticFS != nil {
 		sub, err := fs.Sub(staticFS, StaticFSPrefix)
 		if err != nil {
@@ -153,6 +153,13 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 	return nil
 }
 
+// metricsMux serves /metrics only; it is bound to a separate (loopback) listener.
+func (rl *Relay) metricsMux() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle(RouteMetrics, MetricsHandler())
+	return mux
+}
+
 // Router returns the chi router (for tests).
 func (rl *Relay) Router() http.Handler { return rl.router }
 
@@ -163,6 +170,14 @@ func (rl *Relay) Store() *Store { return rl.store }
 func (rl *Relay) Start() error {
 	rl.wg.Add(1)
 	go rl.purgeLoop()
+	if addr := rl.cfg.Relay.MetricsListen; addr != "" {
+		rl.msrv = &http.Server{Addr: addr, Handler: rl.metricsMux(), ReadHeaderTimeout: DefaultReadHeaderTimeout}
+		go func() {
+			if err := rl.msrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				rl.logger.Error(ErrMsgServerStart, LogFieldError, err)
+			}
+		}()
+	}
 	rl.logger.Info(LogMsgServerListening, LogFieldAddr, rl.srv.Addr)
 	if err := rl.srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -181,6 +196,9 @@ func (rl *Relay) Shutdown(ctx context.Context) error {
 	rl.logger.Info(LogMsgShutdownStarted)
 	rl.stopOnce.Do(func() { close(rl.stop) })
 	err := rl.srv.Shutdown(ctx)
+	if rl.msrv != nil {
+		_ = rl.msrv.Shutdown(ctx)
+	}
 	rl.wg.Wait()
 	if cerr := rl.audit.Close(); cerr != nil {
 		rl.logger.Error(ErrMsgAuditClose, LogFieldError, cerr)

@@ -41,6 +41,7 @@ const (
 const (
 	ConfigKeyRelayListenPort       = "relay.listen_port"
 	ConfigKeyRelayTrustedProxies   = "relay.trusted_proxies"
+	ConfigKeyRelayMetricsListen    = "relay.metrics_listen"
 	ConfigKeyRelayPublicURL        = "relay.public_url"
 	ConfigKeyRelayStateDir         = "relay.state_dir"
 	ConfigKeyRelayAuditLogPath     = "relay.audit_log_path"
@@ -85,6 +86,7 @@ const (
 
 const (
 	DefaultListenPort         = 8080
+	DefaultMetricsListen      = "127.0.0.1:9310"
 	DefaultStateDir           = "/var/lib/dropper"
 	DefaultSpoolSubdir        = "spool"
 	DefaultDBFile             = "dropper.db"
@@ -491,6 +493,7 @@ const (
 	NameErrUTF8      = "name is not valid UTF-8"
 	NameErrSeparator = "name contains a path separator"
 	NameErrControl   = "name contains a control character or NUL"
+	NameErrReserved  = "name uses the reserved dropper temp prefix"
 	NameErrDot       = "name is . or .."
 	NameErrBackslash = "name contains a backslash"
 )
@@ -622,6 +625,7 @@ const (
 	ManifestOpBatch  = "batch"
 	ManifestOpFile   = "file"
 	ManifestOpDelete = "deleted"
+	ManifestOpTemp   = "temp"
 	ManifestOpAdopt  = "adopt"
 )
 
