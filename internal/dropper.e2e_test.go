@@ -3,6 +3,7 @@ package dropper
 import (
 	"bytes"
 	"crypto/rand"
+	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,14 +82,106 @@ func TestE2E_OwnerUploadByteIdenticalUnicodeNames(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o700), st.Mode().Perm())
 }
 
+// assertNothingStored proves a refused request left no trace: no pending command, no batch or
+// file row, no spool blob, and the owner page does not list the name.
+func (e *testEnv) assertNothingStored(agent, name string) {
+	e.t.Helper()
+	items, err := e.relay.Store().PendingWork(agent, 10)
+	require.NoError(e.t, err)
+	assert.Empty(e.t, items, "no delivery queued")
+	var nb, nf, nc int
+	require.NoError(e.t, e.relay.Store().db.QueryRow(`SELECT (SELECT COUNT(1) FROM batches WHERE link_id=''),(SELECT COUNT(1) FROM files),(SELECT COUNT(1) FROM commands)`).Scan(&nb, &nf, &nc))
+	assert.Zero(e.t, nb, "no owner batch row")
+	assert.Zero(e.t, nf, "no file row")
+	assert.Zero(e.t, nc, "no command row")
+	assert.Empty(e.t, spoolFiles(e.t, e), "no spool blob")
+	_, page := e.get(RouteRoot, true)
+	assert.NotContains(e.t, page, name)
+}
+
+func TestE2E_OversizedLaterPartRefusedWholesale(t *testing.T) {
+	e := newTestRelay(t)
+	e.cfg.Relay.MaxBatchBytes = 1 << 20
+	e.start(RelayOptions{})
+	// Chunked body (no Content-Length) so the up-front declared-size 413 cannot fire: the
+	// 413 must come from the LATER part overflowing the batch cap, after fine.txt was staged.
+	body, ct := multipartBody(t, []uploadFile{{"fine.txt", []byte("1")}, {"huge.bin", randBytes(t, 2<<20)}})
+	pr, pw := io.Pipe()
+	go func() { _, _ = io.Copy(pw, body); _ = pw.Close() }()
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+RouteUploads+"?target="+testAgentA+"&root="+RootKeyCode, pr)
+	require.NoError(t, err)
+	req.Header.Set(HeaderContentType, ct)
+	req.Header.Set(HeaderAccept, ContentTypeJSON)
+	req.AddCookie(e.cookie)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+	e.assertNothingStored(testAgentA, "fine.txt")
+}
+
+func TestOwnerUploadPanicAfterStagingLeavesNothing(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	e.relay.afterStage = func() { panic("boom") }
+	body, ct := multipartBody(t, []uploadFile{{"fine.txt", []byte("1")}})
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+RouteUploads+"?target="+testAgentA+"&root="+RootKeyCode, body)
+	require.NoError(t, err)
+	req.Header.Set(HeaderContentType, ct)
+	req.AddCookie(e.cookie)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+	e.relay.afterStage = nil
+	e.assertNothingStored(testAgentA, "fine.txt")
+}
+
+func TestSharePanicAfterStagingReleasesCounters(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	token, id := e.createLink(map[string]string{"kind": "files", "machine": testAgentA, "root": RootKeyTmp, "subdir": "shared", "max_file_mib": "1", "max_files": "5", "expiry_days": "2"})
+	e.relay.afterStage = func() { panic("boom") }
+	body, ct := multipartBody(t, []uploadFile{{"fine.txt", []byte("12345")}})
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+RouteSharePrefix+token, body)
+	require.NoError(t, err)
+	req.Header.Set(HeaderContentType, ct)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+	e.relay.afterStage = nil
+	assert.Empty(t, spoolFiles(t, e))
+	l, err := e.relay.Store().LinkByID(id)
+	require.NoError(t, err)
+	assert.Zero(t, l.UsedFiles)
+	assert.Zero(t, l.UsedBytes)
+}
+
+func TestE2E_ShareMalformedLaterPartRefusedWholesale(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	token, id := e.createLink(map[string]string{"kind": "files", "machine": testAgentA, "root": RootKeyTmp, "subdir": "shared", "max_file_mib": "1", "max_files": "5", "expiry_days": "2"})
+	code, _ := e.shareUpload(token, []uploadFile{{"fine.txt", []byte("1")}, {"del\x7fchar.txt", []byte("x")}})
+	assert.Equal(t, http.StatusBadRequest, code)
+	items, err := e.relay.Store().PendingWork(testAgentA, 10)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	var nf int
+	require.NoError(t, e.relay.Store().db.QueryRow(`SELECT COUNT(1) FROM files`).Scan(&nf))
+	assert.Zero(t, nf)
+	assert.Empty(t, spoolFiles(t, e))
+	l, err := e.relay.Store().LinkByID(id)
+	require.NoError(t, err)
+	assert.Zero(t, l.UsedFiles, "no count consumed by a refused request")
+	assert.Zero(t, l.UsedBytes)
+}
+
 func TestE2E_MalformedMultipartHeaderRefusedWholesale(t *testing.T) {
 	e := newTestRelay(t)
 	e.start(RelayOptions{})
 	code, resp := e.ownerUpload(testAgentA, RootKeyCode, []uploadFile{{"fine.txt", []byte("1")}, {"del\x7fchar.txt", []byte("x")}})
 	assert.Equal(t, http.StatusBadRequest, code)
 	assert.Equal(t, 0, resp.Accepted)
-	_, page := e.get(RouteRoot, true)
-	assert.NotContains(t, page, "fine.txt", "no batch is recorded for a malformed request")
+	e.assertNothingStored(testAgentA, "fine.txt")
 }
 
 func TestE2E_TmpRootAndRefusedNames(t *testing.T) {
@@ -686,4 +779,112 @@ func TestReservedTempPrefixRefusedEverywhere(t *testing.T) {
 	assert.Equal(t, 1, sr.Refused)
 	c, _ := e.ownerPost(RouteLinks, map[string]string{"kind": "files", "machine": testAgentA, "root": RootKeyCode, "subdir": TempFilePrefix + "d", "max_file_mib": "1", "max_files": "1", "expiry_days": "1"})
 	assert.Equal(t, http.StatusBadRequest, c)
+}
+
+// --- copy-local-path (1.1.0) ---
+
+func TestOwnerPageCopyPathDeliveredAndUndelivered(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	ag := e.startAgent(testAgentA)
+	code, delivered := e.ownerUpload(testAgentA, RootKeyCode, []uploadFile{{"here.txt", []byte("x")}})
+	require.Equal(t, http.StatusOK, code)
+	want := filepath.Join(ag.CodeRoot, delivered.Subdir, "here.txt")
+	eventually(t, func() bool { _, ok := fileSHA(t, want); return ok }, "delivered")
+	eventually(t, func() bool {
+		_, page := e.get(RouteRoot, true)
+		return strings.Contains(page, `data-path="`+want+`"`)
+	}, "owner page carries the agent's absolute path")
+	_, page := e.get(RouteRoot, true)
+	assert.Contains(t, page, `aria-label="Copy full local path of here.txt"`)
+
+	// undelivered (agent B never runs): disabled, tooltip, no path
+	code, _ = e.ownerUpload(testAgentB, RootKeyCode, []uploadFile{{"waiting.txt", []byte("y")}})
+	require.Equal(t, http.StatusOK, code)
+	_, page = e.get(RouteRoot, true)
+	i := strings.Index(page, `Copy full local path of waiting.txt`)
+	require.Greater(t, i, 200)
+	seg := page[i-200 : i+200]
+	assert.Contains(t, seg, "disabled")
+	assert.Contains(t, seg, "path known after delivery")
+	assert.NotContains(t, seg, "data-path")
+}
+
+func TestOwnerPageCopyPathIsEscaped(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	code, _ := e.ownerUpload(testAgentA, RootKeyCode, []uploadFile{{"evil.txt", []byte("x")}})
+	require.Equal(t, http.StatusOK, code)
+	items, err := e.relay.Store().PendingWork(testAgentA, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	evil := `/home/u/<script>alert("x")</script>'"&.txt`
+	_, err = e.relay.Store().CompleteCommand(&items[0], AckStatusOK, "ok", e.clock.Now(), AckPaths{Written: "code/a/evil.txt", Local: evil})
+	require.NoError(t, err)
+	_, page := e.get(RouteRoot, true)
+	assert.NotContains(t, page, "<script>alert")
+	assert.NotContains(t, page, `alert("x")`)
+	assert.Contains(t, page, `data-path="/home/u/&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;&#39;&#34;&amp;.txt"`)
+}
+
+func TestAckPathsSanitised(t *testing.T) {
+	deliver := &WorkItem{Command: Command{Kind: CmdKindDeliver}}
+	assert.Equal(t, AckPaths{Written: "code/a/b", Local: "/h/a/b"}, ackPaths(deliver, AckStatusOK, AckRequest{WrittenPath: "code/a/b", LocalPath: "/h/a/b"}))
+	assert.Empty(t, ackPaths(deliver, AckStatusOK, AckRequest{LocalPath: "relative/p"}).Local)
+	assert.Empty(t, ackPaths(deliver, AckStatusOK, AckRequest{LocalPath: "/h/\nx"}).Local)
+	assert.Empty(t, ackPaths(deliver, AckStatusOK, AckRequest{LocalPath: "/" + strings.Repeat("a", MaxAckPathLen)}).Local)
+	assert.Equal(t, AckPaths{}, ackPaths(deliver, AckStatusError, AckRequest{LocalPath: "/h/a"}))
+	assert.Equal(t, AckPaths{}, ackPaths(&WorkItem{Command: Command{Kind: CmdKindDelete}}, AckStatusOK, AckRequest{LocalPath: "/h/a"}))
+}
+
+func TestStoreWrittenPathRoundTripAndMigration(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "s.db")
+	st, err := OpenStore(db)
+	require.NoError(t, err)
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	b := &Batch{ID: "b1", Target: "ag", Root: RootKeyCode, Subdir: "b1", Kind: BatchKindOwner, CreatedAt: now, Creator: "o@x"}
+	require.NoError(t, st.CreateBatch(*b))
+	require.NoError(t, st.AddFileAndDeliver(b, FileRec{ID: "f1", BatchID: "b1", Name: "n.txt", Size: 1, SHA256: "ab", SpoolPath: "s", CreatedAt: now}, "c1"))
+	vs, err := st.RecentBatches("o@x", now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.Len(t, vs[0].Items, 1)
+	assert.Empty(t, vs[0].Items[0].LocalPath)
+	assert.False(t, vs[0].Items[0].Delivered)
+	w, err := st.GetWork("ag", "c1")
+	require.NoError(t, err)
+	_, err = st.CompleteCommand(w, AckStatusOK, "ok", now, AckPaths{Written: "code/b1/n.txt", Local: "/home/u/code/uploads/b1/n.txt"})
+	require.NoError(t, err)
+	vs, err = st.RecentBatches("o@x", now.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, "/home/u/code/uploads/b1/n.txt", vs[0].Items[0].LocalPath)
+	assert.True(t, vs[0].Items[0].Delivered)
+	var written string
+	require.NoError(t, st.db.QueryRow(`SELECT written_path FROM files WHERE id='f1'`).Scan(&written))
+	assert.Equal(t, "code/b1/n.txt", written)
+	require.NoError(t, st.Close())
+
+	// a pre-1.1.0 database (files without the new columns) is migrated in place
+	old := filepath.Join(dir, "old.db")
+	odb, err := sql.Open(SQLiteDriver, fmt.Sprintf(SQLiteDSN, old))
+	require.NoError(t, err)
+	_, err = odb.Exec(strings.ReplaceAll(strings.ReplaceAll(SQLSchema, ",\n  written_path TEXT NOT NULL DEFAULT ''", ""), ",\n  local_path TEXT NOT NULL DEFAULT ''", ""))
+	require.NoError(t, err)
+	require.NoError(t, odb.Close())
+	st2, err := OpenStore(old)
+	require.NoError(t, err)
+	require.NoError(t, st2.Close())
+	st3, err := OpenStore(old) // idempotent
+	require.NoError(t, err)
+	require.NoError(t, st3.Close())
+}
+
+func TestCleanDisplayPathRejectsOddPaths(t *testing.T) {
+	assert.Equal(t, "/home/u/a b/ü.txt", cleanDisplayPath("/home/u/a b/ü.txt", true))
+	for _, bad := range []string{
+		"/home/u/../etc/x", "/home//u/x", "/home/u/./x", "/home/u/x/",
+		"/a\u2028b", "/a\u2029b", "/a\u202eb", "/a\u202ab", "/a\u2066b", "/a\u2069b", "/a\u200eb", "/a\u200fb", "/a\ufeffb", "/a\u200bb",
+	} {
+		assert.Empty(t, cleanDisplayPath(bad, true), "%q", bad)
+	}
 }

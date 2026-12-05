@@ -304,20 +304,35 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 	resp := &UploadResponse{Results: []UploadFileResult{}}
 	seen := map[string]bool{}
 	parts := 0
-	created := false
+	// All-or-nothing: every part is staged (spooled, not yet in the store) and the batch
+	// plus all its files are committed in ONE transaction only after the multipart stream
+	// ended cleanly. Any error discards every staged blob and writes no rows.
+	var staged []stagedFile
+	aborted := false // policy abort (too many parts): staged files are kept, the answer says so
+	committed := false
+	// Panic safety: unless the commit succeeded, staged blobs are always removed.
+	defer func() {
+		if !committed {
+			rl.discardStaged(nil, &staged)
+		}
+	}()
+	fail := func(f func()) {
+		rl.discardStaged(nil, &staged)
+		f()
+	}
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			rl.respondIngestError(w, err, resp)
+			fail(func() { rl.respondIngestError(w, err, resp) })
 			return
 		}
 		parts++
 		if parts > rc.MaxPartsPerRequest || resp.Refused > MaxRefusedParts {
-			rl.abortIngest(w, resp)
-			return
+			aborted = true
+			break
 		}
 		name, isFile, nerr := rawPartFilename(part.Header)
 		if !isFile || part.FormName() != FormFieldFiles {
@@ -354,44 +369,45 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 				_ = part.Close()
 				continue
 			}
-			rl.respondIngestError(w, serr, resp)
+			fail(func() { rl.respondIngestError(w, serr, resp) })
 			return
 		}
-		if !created {
-			if err := rl.store.CreateBatch(*batch); err != nil {
-				rl.spool.Remove(sr.Name)
-				gr.finish()
-				rl.logger.Error(LogMsgInternalError, LogFieldError, err)
-				RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
-				return
-			}
-			created = true
-			resp.Batch, resp.Subdir = batch.ID, batch.Subdir
-		}
-		cmdID, _ := RandomHex(RandomIDBytes)
-		frec := FileRec{ID: fileID, BatchID: batch.ID, Name: name, Size: sr.Size, SHA256: sr.SHA256,
-			SpoolPath: sr.Name, CipherSize: sr.CipherSize, CreatedAt: rl.now().UTC()}
-		if err := rl.store.AddFileAndDeliver(batch, frec, cmdID); err != nil {
-			rl.spool.Remove(sr.Name)
-			gr.finish()
-			res.Error = ErrMsgInternal
-			if errors.Is(err, ErrNameExists) {
-				res.Error = ErrMsgNameExists
-			}
-			rl.refuseFile(r, resp, res, batch, AuditActionUploadRefused)
-			continue
-		}
-		gr.finish()
 		res.Size, res.SHA256 = sr.Size, sr.SHA256
 		if len(resp.Results) < MaxResultsEcho {
-			resp.Results = append(resp.Results, res)
+			resp.Results = append(resp.Results, res) // in arrival order; a failed commit answers with an error only
 		}
 		resp.Accepted++
-		UploadsTotal.Inc()
-		UploadBytesTotal.Add(float64(sr.Size))
-		size := sr.Size
-		rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionUpload, Path: batch.Root + "/" + batch.Subdir + "/" + name,
-			FileSize: &size, Actor: owner, Target: target, BatchID: batch.ID, Success: true})
+		staged = append(staged, stagedFile{gr: gr, res: res, rec: FileRec{ID: fileID, BatchID: batch.ID, Name: name, Size: sr.Size,
+			SHA256: sr.SHA256, SpoolPath: sr.Name, CipherSize: sr.CipherSize, CreatedAt: rl.now().UTC()}})
+	}
+	if rl.afterStage != nil {
+		rl.afterStage()
+	}
+	if len(staged) > 0 {
+		if err := rl.store.CommitBatch(batch, true, stagedRecs(staged)); err != nil {
+			rl.discardStaged(nil, &staged)
+			if errors.Is(err, ErrNameExists) {
+				RespondError(w, http.StatusConflict, ErrCodeConflict, ErrMsgNameExists)
+				return
+			}
+			rl.logger.Error(LogMsgInternalError, LogFieldError, err)
+			RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+			return
+		}
+		committed = true
+		resp.Batch, resp.Subdir = batch.ID, batch.Subdir
+		for _, sf := range staged {
+			sf.gr.finish()
+			UploadsTotal.Inc()
+			UploadBytesTotal.Add(float64(sf.rec.Size))
+			size := sf.rec.Size
+			rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionUpload, Path: batch.Root + "/" + batch.Subdir + "/" + sf.rec.Name,
+				FileSize: &size, Actor: owner, Target: target, BatchID: batch.ID, Success: true})
+		}
+	}
+	if aborted {
+		rl.abortIngest(w, resp)
+		return
 	}
 	status := http.StatusOK
 	if resp.Accepted == 0 {
@@ -402,6 +418,36 @@ func (rl *Relay) handleOwnerUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	RespondJSON(w, status, resp)
+}
+
+// stagedFile is a part that is spooled but not yet recorded in the store.
+type stagedFile struct {
+	rec FileRec
+	res UploadFileResult
+	gr  *gatedReader
+}
+
+func stagedRecs(sf []stagedFile) []FileRec {
+	out := make([]FileRec, len(sf))
+	for i := range sf {
+		out[i] = sf[i].rec
+	}
+	return out
+}
+
+// discardStaged removes every staged blob and releases its gate reservation; for a share
+// link it also gives back the reserved file slot and bytes (no count consumed).
+func (rl *Relay) discardStaged(link *Link, staged *[]stagedFile) {
+	list := *staged
+	*staged = nil // idempotent: the panic-safety defer may run after an explicit discard
+	for _, sf := range list {
+		rl.spool.Remove(sf.rec.SpoolPath)
+		sf.gr.finish()
+		if link != nil {
+			_ = rl.store.ReleaseFile(link.ID)
+			_ = rl.store.ReleaseBytes(link.ID, sf.rec.Size)
+		}
+	}
 }
 
 // limitedPart caps one part at max bytes with http.MaxBytesReader (per-file limit).

@@ -632,6 +632,7 @@ const (
 	MaxWorkBodyBytes    = 4 * 1024 * 1024
 	AckAttempts         = 5
 	MaxAckDetailLen     = 500
+	MaxAckPathLen       = 4096
 	MaxWorkCommands     = 50
 )
 
@@ -702,9 +703,12 @@ const (
 // --- SQL (state store) ---
 
 const (
-	SQLiteDriver = "sqlite"
-	SQLiteDSN    = "file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
-	SQLSchema    = `
+	SQLiteDriver              = "sqlite"
+	SQLiteDSN                 = "file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	SQLMigrateFilesPathsCheck = `SELECT COUNT(1) FROM pragma_table_info('files') WHERE name='local_path'`
+	SQLMigrateFilesWritten    = `ALTER TABLE files ADD COLUMN written_path TEXT NOT NULL DEFAULT ''`
+	SQLMigrateFilesLocal      = `ALTER TABLE files ADD COLUMN local_path TEXT NOT NULL DEFAULT ''`
+	SQLSchema                 = `
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL,
@@ -735,7 +739,9 @@ CREATE TABLE IF NOT EXISTS files (
   spool_path TEXT NOT NULL,
   cipher_size INTEGER NOT NULL,
   status TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  written_path TEXT NOT NULL DEFAULT '',
+  local_path TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS files_batch ON files(batch_id);
 CREATE TABLE IF NOT EXISTS commands (

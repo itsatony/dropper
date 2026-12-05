@@ -120,19 +120,31 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 	resp := &UploadResponse{Results: []UploadFileResult{}}
 	seen := map[string]bool{}
 	parts := 0
+	// All-or-nothing, as for owner uploads: stage every part, commit in one transaction
+	// at clean EOF; on any error discard the blobs and give back the reserved counters.
+	var staged []stagedFile
+	aborted := false // policy abort (too many parts): staged files are kept, the answer says so
+	committed := false
+	// Panic safety: unless the commit succeeded, staged blobs and counters are given back.
+	defer func() {
+		if !committed {
+			rl.discardStaged(link, &staged)
+		}
+	}()
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
+			rl.discardStaged(link, &staged)
 			rl.respondIngestError(w, err, resp)
 			return
 		}
 		parts++
 		if parts > link.MaxFiles+MaxRefusedParts || resp.Refused > MaxRefusedParts {
-			rl.abortIngest(w, resp)
-			return
+			aborted = true
+			break
 		}
 		name, isFile, nerr := rawPartFilename(part.Header)
 		if !isFile || part.FormName() != FormFieldFiles {
@@ -180,6 +192,7 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 				_ = part.Close()
 				continue
 			}
+			rl.discardStaged(link, &staged)
 			rl.respondIngestError(w, serr, resp)
 			return
 		}
@@ -191,33 +204,42 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 			rl.refuseShare(r, resp, res, batch)
 			continue
 		}
-		cmdID, _ := RandomHex(RandomIDBytes)
-		frec := FileRec{ID: fileID, BatchID: batch.ID, Name: name, Size: sr.Size, SHA256: sr.SHA256,
-			SpoolPath: sr.Name, CipherSize: sr.CipherSize, CreatedAt: rl.now().UTC()}
-		if aerr := rl.store.AddFileAndDeliver(batch, frec, cmdID); aerr != nil {
-			rl.spool.Remove(sr.Name)
-			gr.finish()
-			_ = rl.store.ReleaseFile(link.ID)
-			_ = rl.store.ReleaseBytes(link.ID, sr.Size)
-			res.Error = ErrMsgInternal
-			if errors.Is(aerr, ErrNameExists) {
-				res.Error = ErrMsgNameExists
-			}
-			rl.refuseShare(r, resp, res, batch)
-			continue
-		}
-		gr.finish()
 		res.Size, res.SHA256 = sr.Size, sr.SHA256
 		if len(resp.Results) < MaxResultsEcho {
-			resp.Results = append(resp.Results, res)
+			resp.Results = append(resp.Results, res) // in arrival order; a failed commit answers with an error only
 		}
 		resp.Accepted++
-		UploadsTotal.Inc()
-		UploadBytesTotal.Add(float64(sr.Size))
-		LinkUsesTotal.WithLabelValues(LinkKindFiles).Inc()
-		size := sr.Size
-		rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLinkUse, Path: batch.Root + "/" + batch.Subdir + "/" + name,
-			FileSize: &size, Target: batch.Target, BatchID: batch.ID, LinkID: link.ID, Success: true})
+		staged = append(staged, stagedFile{gr: gr, res: res, rec: FileRec{ID: fileID, BatchID: batch.ID, Name: name, Size: sr.Size,
+			SHA256: sr.SHA256, SpoolPath: sr.Name, CipherSize: sr.CipherSize, CreatedAt: rl.now().UTC()}})
+	}
+	if rl.afterStage != nil {
+		rl.afterStage()
+	}
+	if len(staged) > 0 {
+		if cerr := rl.store.CommitBatch(batch, false, stagedRecs(staged)); cerr != nil {
+			rl.discardStaged(link, &staged)
+			if errors.Is(cerr, ErrNameExists) {
+				RespondError(w, http.StatusConflict, ErrCodeConflict, ErrMsgNameExists)
+				return
+			}
+			rl.logger.Error(LogMsgInternalError, LogFieldError, cerr)
+			RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+			return
+		}
+		committed = true
+		for _, sf := range staged {
+			sf.gr.finish()
+			UploadsTotal.Inc()
+			UploadBytesTotal.Add(float64(sf.rec.Size))
+			LinkUsesTotal.WithLabelValues(LinkKindFiles).Inc()
+			size := sf.rec.Size
+			rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLinkUse, Path: batch.Root + "/" + batch.Subdir + "/" + sf.rec.Name,
+				FileSize: &size, Target: batch.Target, BatchID: batch.ID, LinkID: link.ID, Success: true})
+		}
+	}
+	if aborted {
+		rl.abortIngest(w, resp)
+		return
 	}
 	rl.finishShare(w, r, link, resp)
 }

@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -89,6 +91,7 @@ type AckRequest struct {
 	Status      string `json:"status"`
 	SHA256      string `json:"sha256,omitempty"`
 	WrittenPath string `json:"written_path,omitempty"`
+	LocalPath   string `json:"local_path,omitempty"`
 	Detail      string `json:"detail,omitempty"`
 }
 
@@ -190,7 +193,7 @@ func (rl *Relay) handleAgentAck(w http.ResponseWriter, r *http.Request) {
 	if ack.Detail != "" {
 		detail += ": " + truncate(ack.Detail, MaxAckDetailLen)
 	}
-	spoolName, err := rl.store.CompleteCommand(it, status, detail, rl.now())
+	spoolName, err := rl.store.CompleteCommand(it, status, detail, rl.now(), ackPaths(it, status, ack))
 	if err != nil {
 		rl.logger.Error(LogMsgInternalError, LogFieldError, err)
 		RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
@@ -237,4 +240,31 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+// ackPaths sanitises the agent-reported paths for storage. They are agent-supplied and
+// only ever displayed: an over-long value, a non-absolute local path or one with control
+// characters is dropped, and nothing is stored for a failed delivery.
+func ackPaths(it *WorkItem, status string, ack AckRequest) AckPaths {
+	if it.Kind != CmdKindDeliver || status != AckStatusOK {
+		return AckPaths{}
+	}
+	return AckPaths{Written: cleanDisplayPath(ack.WrittenPath, false), Local: cleanDisplayPath(ack.LocalPath, true)}
+}
+
+func cleanDisplayPath(p string, mustBeAbs bool) string {
+	if p == "" || len(p) > MaxAckPathLen || (mustBeAbs && !strings.HasPrefix(p, "/")) {
+		return ""
+	}
+	if filepath.Clean(p) != p { // no "..", "//", "/./" or trailing slash
+		return ""
+	}
+	for _, r := range p {
+		// control characters and Unicode format characters (bidi overrides, zero-width,
+		// BOM) plus line/paragraph separators could disguise the path on screen
+		if r < 0x20 || r == 0x7f || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return ""
+		}
+	}
+	return p
 }

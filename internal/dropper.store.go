@@ -99,7 +99,29 @@ func OpenStore(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("%s: %w", ErrMsgStoreOpen, err)
 	}
+	if err := migrateFilePaths(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%s: %w", ErrMsgStoreOpen, err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrateFilePaths adds the written_path / local_path columns to a database created
+// before 1.1.0 (CREATE TABLE IF NOT EXISTS leaves an older files table untouched).
+func migrateFilePaths(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(SQLMigrateFilesPathsCheck).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	for _, q := range []string{SQLMigrateFilesWritten, SQLMigrateFilesLocal} {
+		if _, err := db.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the database.
@@ -207,6 +229,47 @@ func (s *Store) AddFileAndDeliver(b *Batch, f FileRec, cmdID string) error {
 	return tx.Commit()
 }
 
+// CommitBatch atomically (one transaction) optionally creates the batch, checks the name
+// ledger and records every staged file with its deliver command. Any error rolls back
+// everything: no batch, file or command row survives.
+func (s *Store) CommitBatch(b *Batch, createBatch bool, files []FileRec) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if createBatch {
+		if _, err := tx.Exec(`INSERT INTO batches(id,target,root,subdir,kind,created_at,creator,link_id,state)
+			VALUES(?,?,?,?,?,?,?,?,?)`, b.ID, b.Target, b.Root, b.Subdir, b.Kind, ts(b.CreatedAt), b.Creator, b.LinkID, BatchStateActive); err != nil {
+			return err
+		}
+	}
+	for _, f := range files {
+		cmdID, err := RandomHex(RandomIDBytes)
+		if err != nil {
+			return err
+		}
+		taken, err := nameTakenTx(tx, b.Target, b.Root, b.Subdir, f.Name)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return ErrNameExists
+		}
+		if _, err := tx.Exec(`INSERT INTO files(id,batch_id,name,size,sha256,spool_path,cipher_size,status,created_at)
+			VALUES(?,?,?,?,?,?,?,?,?)`, f.ID, f.BatchID, f.Name, f.Size, f.SHA256, f.SpoolPath, f.CipherSize, FileStatusSpooled, ts(f.CreatedAt)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO commands(id,agent,kind,batch_id,file_id,status,created_at) VALUES(?,?,?,?,?,?,?)`,
+			cmdID, b.Target, CmdKindDeliver, b.ID, f.ID, CmdStatusPending, ts(f.CreatedAt)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // BatchView is a batch with aggregate file information for the owner page.
 type BatchView struct {
 	Batch
@@ -217,6 +280,17 @@ type BatchView struct {
 	Spooled   int
 	LastAt    time.Time
 	Deletable bool
+	Items     []FileView
+}
+
+// FileView is one live file of a batch for the owner page. LocalPath is the absolute
+// path the agent reported (agent-supplied: display only, never used in a path operation);
+// it is empty until the file is delivered.
+type FileView struct {
+	Name      string
+	Status    string
+	LocalPath string
+	Delivered bool
 }
 
 // RecentBatches lists a creator's batches with activity at or after since.
@@ -246,6 +320,34 @@ func (s *Store) RecentBatches(creator string, since time.Time) ([]BatchView, err
 		v.LastAt = time.Unix(last, 0).UTC()
 		v.Deletable = v.State == BatchStateActive && v.Files > 0
 		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close()
+	for i := range out {
+		if out[i].Items, err = s.fileViews(out[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) fileViews(batchID string) ([]FileView, error) {
+	rows, err := s.db.Query(`SELECT name,status,local_path FROM files WHERE batch_id=? AND status!=? ORDER BY created_at, rowid`,
+		batchID, FileStatusDeleted)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []FileView
+	for rows.Next() {
+		var f FileView
+		if err := rows.Scan(&f.Name, &f.Status, &f.LocalPath); err != nil {
+			return nil, err
+		}
+		f.Delivered = f.Status == FileStatusDelivered
+		out = append(out, f)
 	}
 	return out, rows.Err()
 }
@@ -403,8 +505,14 @@ func (s *Store) GetWork(agent, id string) (*WorkItem, error) {
 	return &w, err
 }
 
+// AckPaths are the agent-reported paths of a delivered file (display only).
+type AckPaths struct {
+	Written string
+	Local   string
+}
+
 // CompleteCommand records an agent's ack. It returns the spool path to delete (if any).
-func (s *Store) CompleteCommand(w *WorkItem, ackStatus, detail string, now time.Time) (spoolPath string, err error) {
+func (s *Store) CompleteCommand(w *WorkItem, ackStatus, detail string, now time.Time, paths AckPaths) (spoolPath string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -429,7 +537,7 @@ func (s *Store) CompleteCommand(w *WorkItem, ackStatus, detail string, now time.
 			if cmdStatus == CmdStatusFailed {
 				fs = FileStatusFailed
 			}
-			if _, err := tx.Exec(`UPDATE files SET status=? WHERE id=?`, fs, w.FileID); err != nil {
+			if _, err := tx.Exec(`UPDATE files SET status=?,written_path=?,local_path=? WHERE id=?`, fs, paths.Written, paths.Local, w.FileID); err != nil {
 				return "", err
 			}
 		}

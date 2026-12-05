@@ -724,3 +724,22 @@ textarea { width: 100%; }
 .hint { color: var(--muted); font-size: 0.85rem; margin: 0.5rem 0; }
 .empty { color: var(--muted); }
 .share { max-width: 40rem; margin: 0 auto; }
+
+.file-list {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+}
+.file-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.2rem;
+}
+.file-name {
+  overflow-wrap: anywhere;
+}
+.copy-path:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
