@@ -59,7 +59,13 @@
         <td>{{.Target}}</td>
         <td>{{.Files}}</td>
         <td>{{formatSize .Bytes}}</td>
-        <td>{{.Delivered}} delivered, {{.Spooled}} waiting{{if .Failed}}, {{.Failed}} failed{{end}}</td>
+        <td>{{.Delivered}} delivered, {{.Spooled}} waiting{{if .Failed}}, {{.Failed}} failed{{end}}
+          {{if .Items}}<ul class="file-list">
+            {{range .Items}}<li><span class="file-name">{{.Name}}</span>
+              {{if .LocalPath}}<button type="button" class="btn btn-small copy-path" data-path="{{.LocalPath}}" aria-label="Copy full local path of {{.Name}}" title="Copy full local path">Copy path</button>
+              {{else}}<button type="button" class="btn btn-small copy-path" disabled aria-label="Copy full local path of {{.Name}}" title="{{if .Delivered}}path not reported by the agent{{else}}path known after delivery{{end}}">Copy path</button>{{end}}</li>
+            {{end}}
+          </ul>{{end}}</td>
         <td>{{if .Deletable}}
           <form method="POST" action="{{batchURL .ID}}" hx-confirm="Delete this upload from {{.Target}}?">
             <button type="submit" class="btn btn-small">Delete</button>

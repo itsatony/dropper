@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"filippo.io/age"
@@ -18,6 +19,7 @@ type AckResult struct {
 	Status      string
 	SHA256      string
 	WrittenPath string
+	LocalPath   string // absolute path on this machine
 	Detail      string
 }
 
@@ -146,13 +148,16 @@ func (w *Writer) Deliver(c WorkCommand, blob io.Reader) *AckResult {
 	defer func() { _ = unix.Close(subFd) }()
 
 	display := rootKey + "/" + c.Subdir + "/" + c.Name
+	subdir := c.Subdir
 	if known != nil {
 		display = known.Root + "/" + known.Subdir + "/" + c.Name
+		subdir = known.Subdir
 	}
+	local := filepath.Join(w.roots[rootKey], subdir, c.Name)
 	// Idempotent re-delivery: same name, recorded by this batch with the same hash.
 	if b := w.manifest.Batch(c.BatchID); b != nil {
 		if rec, ok := b.Files[c.Name]; ok && rec.SHA256 == strings.ToLower(c.SHA256) && regularFileExists(subFd, c.Name) {
-			return &AckResult{Status: AckStatusOK, SHA256: rec.SHA256, WrittenPath: display}
+			return &AckResult{Status: AckStatusOK, SHA256: rec.SHA256, WrittenPath: display, LocalPath: local}
 		}
 	}
 	if existsNoFollow(subFd, c.Name) {
@@ -219,7 +224,7 @@ func (w *Writer) Deliver(c WorkCommand, blob io.Reader) *AckResult {
 	if err := w.manifest.RecordFile(c.BatchID, c.Name, sum, c.Size, mtime); err != nil {
 		return w.errAck(AckStatusError, err)
 	}
-	return &AckResult{Status: AckStatusOK, SHA256: sum, WrittenPath: display}
+	return &AckResult{Status: AckStatusOK, SHA256: sum, WrittenPath: display, LocalPath: local}
 }
 
 // prepareSubdir creates (exclusive) or verifies (share) the batch subdir and records it.

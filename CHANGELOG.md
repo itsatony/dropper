@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-05
+
+### Added
+- Owner page: every file of a recent batch (owner upload, share-link folder, text drop `.txt.age`) has a "Copy path" button that copies the file's full absolute path on the target machine; undelivered files show it disabled ("path known after delivery")
+- Agent ack carries `local_path` (absolute, built from the agent's own allowed root); the relay stores it with `written_path` per file (`files.written_path`, `files.local_path`, migrated in place on startup) and shows it on the owner page
+- `static/dropper.js`: clipboard copy via `navigator.clipboard.writeText` with a hidden-textarea `execCommand` fallback; no inline script, CSP unchanged
+
+### Security
+- The agent-supplied paths are display only: control characters, relative or over-long values are dropped, nothing is stored for failed deliveries, the value is rendered through html/template attribute escaping and never used in a server-side path operation
+- Agents older than 1.1.0 send no `local_path`: their files show the button disabled ("path not reported by the agent")
+
 ## [1.0.0] - 2026-12-05
 
 Breaking release: dropper is now an owner upload relay plus pull agents. The single

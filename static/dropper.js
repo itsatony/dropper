@@ -40,6 +40,50 @@
     });
   }
 
+  // Copy-path buttons (owner page). The path is read from the data-path attribute that
+  // html/template escaped; it is only ever copied, never interpreted.
+  var COPIED_LABEL = "Copied";
+  var COPIED_MS = 1500;
+  var COPY_FAILED = "Copy failed";
+
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    ta.remove();
+    return ok ? Promise.resolve() : Promise.reject(new Error(COPY_FAILED));
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).catch(function () { return fallbackCopy(text); });
+    }
+    return fallbackCopy(text);
+  }
+
+  function onCopyClick(e) {
+    var btn = e.target.closest ? e.target.closest("button.copy-path") : null;
+    if (!btn || btn.disabled) return;
+    var path = btn.getAttribute("data-path");
+    if (!path) return;
+    var original = btn.getAttribute("data-label") || btn.textContent;
+    btn.setAttribute("data-label", original);
+    copyText(path).then(function () {
+      btn.textContent = COPIED_LABEL;
+    }, function () {
+      btn.textContent = COPY_FAILED;
+    }).then(function () {
+      setTimeout(function () { btn.textContent = original; }, COPIED_MS);
+    });
+  }
+  document.addEventListener("click", onCopyClick);
+
   function init() {
     var zone = document.getElementById("dropzone");
     if (!zone) return;

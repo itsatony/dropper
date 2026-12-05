@@ -154,7 +154,7 @@ func (a *Agent) handle(ctx context.Context, c WorkCommand) {
 	if res.Status != AckStatusOK {
 		a.logger.Warn(LogMsgAgentCommandErr, LogFieldCommand, c.ID, LogFieldStatus, res.Status, LogFieldError, res.Detail)
 	}
-	body, _ := json.Marshal(AckRequest{Status: res.Status, SHA256: res.SHA256, WrittenPath: res.WrittenPath, Detail: res.Detail})
+	body, _ := json.Marshal(AckRequest{Status: res.Status, SHA256: res.SHA256, WrittenPath: res.WrittenPath, LocalPath: res.LocalPath, Detail: res.Detail})
 	backoff := a.bmin
 	for attempt := 0; attempt < AckAttempts && ctx.Err() == nil; attempt++ {
 		if err := a.ack(ctx, c.ID, body); err == nil {
