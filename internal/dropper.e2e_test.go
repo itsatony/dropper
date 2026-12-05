@@ -103,10 +103,57 @@ func TestE2E_OversizedLaterPartRefusedWholesale(t *testing.T) {
 	e := newTestRelay(t)
 	e.cfg.Relay.MaxBatchBytes = 1 << 20
 	e.start(RelayOptions{})
-	code, resp := e.ownerUpload(testAgentA, RootKeyCode, []uploadFile{{"fine.txt", []byte("1")}, {"huge.bin", randBytes(t, 2<<20)}})
-	assert.Equal(t, http.StatusRequestEntityTooLarge, code)
-	assert.Equal(t, 0, resp.Accepted)
+	// Chunked body (no Content-Length) so the up-front declared-size 413 cannot fire: the
+	// 413 must come from the LATER part overflowing the batch cap, after fine.txt was staged.
+	body, ct := multipartBody(t, []uploadFile{{"fine.txt", []byte("1")}, {"huge.bin", randBytes(t, 2<<20)}})
+	pr, pw := io.Pipe()
+	go func() { _, _ = io.Copy(pw, body); _ = pw.Close() }()
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+RouteUploads+"?target="+testAgentA+"&root="+RootKeyCode, pr)
+	require.NoError(t, err)
+	req.Header.Set(HeaderContentType, ct)
+	req.Header.Set(HeaderAccept, ContentTypeJSON)
+	req.AddCookie(e.cookie)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
 	e.assertNothingStored(testAgentA, "fine.txt")
+}
+
+func TestOwnerUploadPanicAfterStagingLeavesNothing(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	e.relay.afterStage = func() { panic("boom") }
+	body, ct := multipartBody(t, []uploadFile{{"fine.txt", []byte("1")}})
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+RouteUploads+"?target="+testAgentA+"&root="+RootKeyCode, body)
+	require.NoError(t, err)
+	req.Header.Set(HeaderContentType, ct)
+	req.AddCookie(e.cookie)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+	e.relay.afterStage = nil
+	e.assertNothingStored(testAgentA, "fine.txt")
+}
+
+func TestSharePanicAfterStagingReleasesCounters(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	token, id := e.createLink(map[string]string{"kind": "files", "machine": testAgentA, "root": RootKeyTmp, "subdir": "shared", "max_file_mib": "1", "max_files": "5", "expiry_days": "2"})
+	e.relay.afterStage = func() { panic("boom") }
+	body, ct := multipartBody(t, []uploadFile{{"fine.txt", []byte("12345")}})
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+RouteSharePrefix+token, body)
+	require.NoError(t, err)
+	req.Header.Set(HeaderContentType, ct)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+	e.relay.afterStage = nil
+	assert.Empty(t, spoolFiles(t, e))
+	l, err := e.relay.Store().LinkByID(id)
+	require.NoError(t, err)
+	assert.Zero(t, l.UsedFiles)
+	assert.Zero(t, l.UsedBytes)
 }
 
 func TestE2E_ShareMalformedLaterPartRefusedWholesale(t *testing.T) {

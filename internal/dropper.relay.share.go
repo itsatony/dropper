@@ -124,13 +124,20 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 	// at clean EOF; on any error discard the blobs and give back the reserved counters.
 	var staged []stagedFile
 	aborted := false // policy abort (too many parts): staged files are kept, the answer says so
+	committed := false
+	// Panic safety: unless the commit succeeded, staged blobs and counters are given back.
+	defer func() {
+		if !committed {
+			rl.discardStaged(link, &staged)
+		}
+	}()
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			rl.discardStaged(link, staged)
+			rl.discardStaged(link, &staged)
 			rl.respondIngestError(w, err, resp)
 			return
 		}
@@ -185,7 +192,7 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 				_ = part.Close()
 				continue
 			}
-			rl.discardStaged(link, staged)
+			rl.discardStaged(link, &staged)
 			rl.respondIngestError(w, serr, resp)
 			return
 		}
@@ -205,9 +212,12 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 		staged = append(staged, stagedFile{gr: gr, res: res, rec: FileRec{ID: fileID, BatchID: batch.ID, Name: name, Size: sr.Size,
 			SHA256: sr.SHA256, SpoolPath: sr.Name, CipherSize: sr.CipherSize, CreatedAt: rl.now().UTC()}})
 	}
+	if rl.afterStage != nil {
+		rl.afterStage()
+	}
 	if len(staged) > 0 {
 		if cerr := rl.store.CommitBatch(batch, false, stagedRecs(staged)); cerr != nil {
-			rl.discardStaged(link, staged)
+			rl.discardStaged(link, &staged)
 			if errors.Is(cerr, ErrNameExists) {
 				RespondError(w, http.StatusConflict, ErrCodeConflict, ErrMsgNameExists)
 				return
@@ -216,6 +226,7 @@ func (rl *Relay) shareFiles(w http.ResponseWriter, r *http.Request, link *Link) 
 			RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
 			return
 		}
+		committed = true
 		for _, sf := range staged {
 			sf.gr.finish()
 			UploadsTotal.Inc()

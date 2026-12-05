@@ -47,6 +47,7 @@ type Relay struct {
 
 	msrv       *http.Server
 	gate       spoolGate
+	afterStage func() // test hook: runs after all parts are staged, before the commit
 	authDenied atomic.Int64
 	stopOnce   sync.Once
 	stop       chan struct{}
