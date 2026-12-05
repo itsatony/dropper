@@ -8,9 +8,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -254,8 +256,13 @@ func cleanDisplayPath(p string, mustBeAbs bool) string {
 	if p == "" || len(p) > MaxAckPathLen || (mustBeAbs && !strings.HasPrefix(p, "/")) {
 		return ""
 	}
+	if filepath.Clean(p) != p { // no "..", "//", "/./" or trailing slash
+		return ""
+	}
 	for _, r := range p {
-		if r < 0x20 || r == 0x7f {
+		// control characters and Unicode format characters (bidi overrides, zero-width,
+		// BOM) plus line/paragraph separators could disguise the path on screen
+		if r < 0x20 || r == 0x7f || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
 			return ""
 		}
 	}

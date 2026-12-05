@@ -229,6 +229,47 @@ func (s *Store) AddFileAndDeliver(b *Batch, f FileRec, cmdID string) error {
 	return tx.Commit()
 }
 
+// CommitBatch atomically (one transaction) optionally creates the batch, checks the name
+// ledger and records every staged file with its deliver command. Any error rolls back
+// everything: no batch, file or command row survives.
+func (s *Store) CommitBatch(b *Batch, createBatch bool, files []FileRec) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if createBatch {
+		if _, err := tx.Exec(`INSERT INTO batches(id,target,root,subdir,kind,created_at,creator,link_id,state)
+			VALUES(?,?,?,?,?,?,?,?,?)`, b.ID, b.Target, b.Root, b.Subdir, b.Kind, ts(b.CreatedAt), b.Creator, b.LinkID, BatchStateActive); err != nil {
+			return err
+		}
+	}
+	for _, f := range files {
+		cmdID, err := RandomHex(RandomIDBytes)
+		if err != nil {
+			return err
+		}
+		taken, err := nameTakenTx(tx, b.Target, b.Root, b.Subdir, f.Name)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return ErrNameExists
+		}
+		if _, err := tx.Exec(`INSERT INTO files(id,batch_id,name,size,sha256,spool_path,cipher_size,status,created_at)
+			VALUES(?,?,?,?,?,?,?,?,?)`, f.ID, f.BatchID, f.Name, f.Size, f.SHA256, f.SpoolPath, f.CipherSize, FileStatusSpooled, ts(f.CreatedAt)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO commands(id,agent,kind,batch_id,file_id,status,created_at) VALUES(?,?,?,?,?,?,?)`,
+			cmdID, b.Target, CmdKindDeliver, b.ID, f.ID, CmdStatusPending, ts(f.CreatedAt)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // BatchView is a batch with aggregate file information for the owner page.
 type BatchView struct {
 	Batch

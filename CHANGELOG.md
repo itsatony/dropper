@@ -12,8 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Agent ack carries `local_path` (absolute, built from the agent's own allowed root); the relay stores it with `written_path` per file (`files.written_path`, `files.local_path`, migrated in place on startup) and shows it on the owner page
 - `static/dropper.js`: clipboard copy via `navigator.clipboard.writeText` with a hidden-textarea `execCommand` fallback; no inline script, CSP unchanged
 
+### Fixed
+- Owner and share-link uploads are all-or-nothing: parts are staged in the spool and the batch plus every file are committed in one transaction only after the multipart stream ended cleanly. A malformed or oversized later part (400/413), a too-many-parts abort or spool-full no longer leaves earlier files spooled, recorded and delivered; staged blobs are removed and share-link counters are given back
+
 ### Security
-- The agent-supplied paths are display only: control characters, relative or over-long values are dropped, nothing is stored for failed deliveries, the value is rendered through html/template attribute escaping and never used in a server-side path operation
+- The agent-supplied paths are display only: control characters, Unicode format/bidi/line-separator characters, relative, non-canonical (`..`, `//`) or over-long values are dropped, nothing is stored for failed deliveries, the value is rendered through html/template attribute escaping and never used in a server-side path operation
 - Agents older than 1.1.0 send no `local_path`: their files show the button disabled ("path not reported by the agent")
 
 ## [1.0.0] - 2026-12-05

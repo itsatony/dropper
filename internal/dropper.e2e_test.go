@@ -82,16 +82,59 @@ func TestE2E_OwnerUploadByteIdenticalUnicodeNames(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o700), st.Mode().Perm())
 }
 
+// assertNothingStored proves a refused request left no trace: no pending command, no batch or
+// file row, no spool blob, and the owner page does not list the name.
+func (e *testEnv) assertNothingStored(agent, name string) {
+	e.t.Helper()
+	items, err := e.relay.Store().PendingWork(agent, 10)
+	require.NoError(e.t, err)
+	assert.Empty(e.t, items, "no delivery queued")
+	var nb, nf, nc int
+	require.NoError(e.t, e.relay.Store().db.QueryRow(`SELECT (SELECT COUNT(1) FROM batches WHERE link_id=''),(SELECT COUNT(1) FROM files),(SELECT COUNT(1) FROM commands)`).Scan(&nb, &nf, &nc))
+	assert.Zero(e.t, nb, "no owner batch row")
+	assert.Zero(e.t, nf, "no file row")
+	assert.Zero(e.t, nc, "no command row")
+	assert.Empty(e.t, spoolFiles(e.t, e), "no spool blob")
+	_, page := e.get(RouteRoot, true)
+	assert.NotContains(e.t, page, name)
+}
+
+func TestE2E_OversizedLaterPartRefusedWholesale(t *testing.T) {
+	e := newTestRelay(t)
+	e.cfg.Relay.MaxBatchBytes = 1 << 20
+	e.start(RelayOptions{})
+	code, resp := e.ownerUpload(testAgentA, RootKeyCode, []uploadFile{{"fine.txt", []byte("1")}, {"huge.bin", randBytes(t, 2<<20)}})
+	assert.Equal(t, http.StatusRequestEntityTooLarge, code)
+	assert.Equal(t, 0, resp.Accepted)
+	e.assertNothingStored(testAgentA, "fine.txt")
+}
+
+func TestE2E_ShareMalformedLaterPartRefusedWholesale(t *testing.T) {
+	e := newTestRelay(t)
+	e.start(RelayOptions{})
+	token, id := e.createLink(map[string]string{"kind": "files", "machine": testAgentA, "root": RootKeyTmp, "subdir": "shared", "max_file_mib": "1", "max_files": "5", "expiry_days": "2"})
+	code, _ := e.shareUpload(token, []uploadFile{{"fine.txt", []byte("1")}, {"del\x7fchar.txt", []byte("x")}})
+	assert.Equal(t, http.StatusBadRequest, code)
+	items, err := e.relay.Store().PendingWork(testAgentA, 10)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	var nf int
+	require.NoError(t, e.relay.Store().db.QueryRow(`SELECT COUNT(1) FROM files`).Scan(&nf))
+	assert.Zero(t, nf)
+	assert.Empty(t, spoolFiles(t, e))
+	l, err := e.relay.Store().LinkByID(id)
+	require.NoError(t, err)
+	assert.Zero(t, l.UsedFiles, "no count consumed by a refused request")
+	assert.Zero(t, l.UsedBytes)
+}
+
 func TestE2E_MalformedMultipartHeaderRefusedWholesale(t *testing.T) {
 	e := newTestRelay(t)
 	e.start(RelayOptions{})
 	code, resp := e.ownerUpload(testAgentA, RootKeyCode, []uploadFile{{"fine.txt", []byte("1")}, {"del\x7fchar.txt", []byte("x")}})
 	assert.Equal(t, http.StatusBadRequest, code)
 	assert.Equal(t, 0, resp.Accepted)
-	// NOTE (found in 1.1.0): fine.txt, the part BEFORE the malformed one, is in fact
-	// spooled and delivered although the request answered 400. This assertion used to
-	// check the owner page for the name, which was vacuous (the page never showed file
-	// names); with per-file rows it fails. Tracked as a follow-up, not changed here.
+	e.assertNothingStored(testAgentA, "fine.txt")
 }
 
 func TestE2E_TmpRootAndRefusedNames(t *testing.T) {
@@ -787,4 +830,14 @@ func TestStoreWrittenPathRoundTripAndMigration(t *testing.T) {
 	st3, err := OpenStore(old) // idempotent
 	require.NoError(t, err)
 	require.NoError(t, st3.Close())
+}
+
+func TestCleanDisplayPathRejectsOddPaths(t *testing.T) {
+	assert.Equal(t, "/home/u/a b/ü.txt", cleanDisplayPath("/home/u/a b/ü.txt", true))
+	for _, bad := range []string{
+		"/home/u/../etc/x", "/home//u/x", "/home/u/./x", "/home/u/x/",
+		"/a\u2028b", "/a\u2029b", "/a\u202eb", "/a\u202ab", "/a\u2066b", "/a\u2069b", "/a\u200eb", "/a\u200fb", "/a\ufeffb", "/a\u200bb",
+	} {
+		assert.Empty(t, cleanDisplayPath(bad, true), "%q", bad)
+	}
 }
