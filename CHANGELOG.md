@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `create` prints the full link URL once on stdout (nothing else secret anywhere); only sha256(token) is stored. Flags mirror the owner form: `--kind text|file --target --root --subdir --label --max-size (MiB) --max-count --max-total (MiB) --max-length (KiB) --max-submissions --expires (7d default)`
 - Explicit operator intent: `create` and `revoke` need `--operator`, and refuse when stdin is not a terminal unless `--yes` is given; `list` is read-only and needs neither
 - Audit lines for CLI actions carry `actor: operator-cli`, `via`, `os_user`, `uid` and the self-asserted `--as` name; the batch creator is `operator-cli`, never the owner sub. The CLI refuses to change anything when the audit log is not writable
+- The CLI never creates state (missing db or audit file is refused), requires the relay uid, audits first (no link without its line), opens `list` read-only, and says "already revoked" on a second revoke
+- Fixed: the owner form clamps huge numbers before the MiB/KiB/day multiplications (a value like 2^44+1 MiB used to wrap to 1 MiB); link labels with Unicode format characters are refused like control characters
 - ADR-010 records why this is `podman exec` and not an admin socket
 
 ## [1.1.0] - 2026-12-05

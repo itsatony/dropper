@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 	"unicode"
@@ -25,6 +26,8 @@ type OperatorEnv struct {
 	Now        func() time.Time
 	// Who returns the OS user name and uid of this process.
 	Who func() (name, uid string)
+	// Getuid returns the uid of this process.
+	Getuid func() int
 	// LoadConfig loads the relay config (the same loader `dropper relay` uses).
 	LoadConfig func(path string) (*Config, error)
 }
@@ -42,6 +45,7 @@ func DefaultOperatorEnv() OperatorEnv {
 			}
 			return "", fmt.Sprint(os.Getuid())
 		},
+		Getuid:     os.Getuid,
 		LoadConfig: LoadConfig,
 	}
 }
@@ -137,28 +141,71 @@ func parseIntStrict(s string) (int64, error) {
 	return n, nil
 }
 
-// openOperatorState opens the relay's own store and audit log from its config. It never
-// starts the relay (no listener, no spool sweep).
-func openOperatorState(env OperatorEnv, configPath string) (*Config, *Store, *AuditLogger, error) {
+// loadRelayConfig loads the relay config and requires the relay's own state to exist.
+func loadRelayConfig(env OperatorEnv, configPath string) (*Config, string, error) {
 	cfg, err := env.LoadConfig(configPath)
+	if err != nil {
+		return nil, "", err
+	}
+	rc := &cfg.Relay
+	// A missing state dir or database means this is not the relay's state: never create one.
+	if st, err := os.Stat(rc.StateDir); err != nil || !st.IsDir() {
+		return nil, "", fmt.Errorf("%s: %s", ErrMsgStoreOpen, rc.StateDir)
+	}
+	dbPath := filepath.Join(rc.StateDir, DefaultDBFile)
+	if st, err := os.Stat(dbPath); err != nil || !st.Mode().IsRegular() {
+		return nil, "", errors.New(ErrMsgOperatorNoDB)
+	}
+	return cfg, dbPath, nil
+}
+
+func fileOwnerUID(path string) (int, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(sys.Uid), true
+}
+
+// openOperatorState opens the relay's own store and (existing) audit log for a state-changing
+// verb. It never starts the relay (no listener, no spool sweep) and never creates state: it
+// refuses a uid that owns neither the state dir nor the database (root would create root-owned
+// -wal/-shm files the relay cannot use), a missing database and a missing audit file.
+func openOperatorState(env OperatorEnv, configPath string) (*Config, *Store, *AuditLogger, error) {
+	cfg, dbPath, err := loadRelayConfig(env, configPath)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	rc := &cfg.Relay
-	// A missing state dir means this is not the relay's state: do not create a fresh one.
-	if st, err := os.Stat(rc.StateDir); err != nil || !st.IsDir() {
-		return nil, nil, nil, fmt.Errorf("%s: %s", ErrMsgStoreOpen, rc.StateDir)
+	me := env.Getuid()
+	for _, p := range []string{rc.StateDir, dbPath} {
+		if owner, ok := fileOwnerUID(p); !ok || owner != me {
+			return nil, nil, nil, errors.New(ErrMsgOperatorUID)
+		}
 	}
-	audit, err := NewAuditLogger(rc.AuditLogPath, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil || rc.AuditLogPath == "" {
-		return nil, nil, nil, errors.New(ErrMsgOperatorAudit)
+	audit, err := OpenExistingAuditLogger(rc.AuditLogPath, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("%s: %w", ErrMsgOperatorAudit, err)
 	}
-	store, err := OpenStore(filepath.Join(rc.StateDir, DefaultDBFile))
+	store, err := OpenStore(dbPath)
 	if err != nil {
 		_ = audit.Close()
 		return nil, nil, nil, err
 	}
 	return cfg, store, audit, nil
+}
+
+// openOperatorReadOnly opens the store read-only: no schema, no migration, no audit logger.
+func openOperatorReadOnly(env OperatorEnv, configPath string) (*Store, error) {
+	_, dbPath, err := loadRelayConfig(env, configPath)
+	if err != nil {
+		return nil, err
+	}
+	return OpenStoreReadOnly(dbPath)
 }
 
 func (env OperatorEnv) auditBase(asName string) AuditEntry {
@@ -237,12 +284,19 @@ func runLinkCreate(args []string, env OperatorEnv) error {
 	if err != nil {
 		return err
 	}
-	if err := store.CreateLink(*link, *batch); err != nil {
-		return err
-	}
+	// Audit first: no link can exist without its line. A failed write aborts before any change.
 	e := env.auditBase(*as)
 	e.Action, e.Target, e.LinkID, e.Path = AuditActionLinkCreate, link.Target, link.ID, link.Root+"/"+link.Subdir
-	audit.Log(e)
+	if err := audit.LogErr(e); err != nil {
+		return fmt.Errorf("%s: %w", ErrMsgOperatorAudit, err)
+	}
+	if err := store.CreateLink(*link, *batch); err != nil {
+		e.Success, e.Error = false, "create failed"
+		if aerr := audit.LogErr(e); aerr != nil {
+			_, _ = fmt.Fprintf(env.Stderr, "%s (link %s)\n", ErrMsgOperatorAuditLost, link.ID)
+		}
+		return err
+	}
 	_, _ = fmt.Fprintf(env.Stderr, OperatorSummaryFormat, link.ID, link.Kind, link.Target, link.Root, link.Subdir, link.ExpiresAt.Format(time.RFC3339))
 	if _, err := fmt.Fprintln(env.Stdout, rc.PublicURL+RouteSharePrefix+token); err != nil {
 		return fmt.Errorf("%s: %s: %w", ErrMsgOperatorStdout, link.ID, err)
@@ -259,11 +313,11 @@ func runLinkList(args []string, env OperatorEnv) error {
 	if fs.NArg() > 0 {
 		return errors.New(ErrMsgOperatorArgs)
 	}
-	_, store, audit, err := openOperatorState(env, *configPath)
+	store, err := openOperatorReadOnly(env, *configPath)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = store.Close(); _ = audit.Close() }()
+	defer func() { _ = store.Close() }()
 	links, err := store.ListLinks()
 	if err != nil {
 		return err
@@ -324,12 +378,26 @@ func runLinkRevoke(args []string, env OperatorEnv) error {
 	}
 	defer func() { _ = store.Close(); _ = audit.Close() }()
 	id := fs.Arg(0)
-	if err := store.RevokeLink(id); err != nil {
+	l, err := store.LinkByID(id)
+	if err != nil {
 		return err
+	}
+	if l.Revoked {
+		_, _ = fmt.Fprintf(env.Stderr, OperatorAlreadyRevokedFormat, id)
+		return nil
 	}
 	e := env.auditBase(*as)
 	e.Action, e.LinkID = AuditActionLinkRevoke, id
-	audit.Log(e)
+	if err := audit.LogErr(e); err != nil {
+		return fmt.Errorf("%s: %w", ErrMsgOperatorAudit, err)
+	}
+	if err := store.RevokeLink(id); err != nil {
+		e.Success, e.Error = false, "revoke failed"
+		if aerr := audit.LogErr(e); aerr != nil {
+			_, _ = fmt.Fprintf(env.Stderr, "%s (link %s)\n", ErrMsgOperatorAuditLost, id)
+		}
+		return err
+	}
 	_, _ = fmt.Fprintf(env.Stderr, OperatorRevokedFormat, id)
 	return nil
 }

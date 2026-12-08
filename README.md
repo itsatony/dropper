@@ -89,7 +89,7 @@ vsec get dropper.textdrop.identity | dropper open 20261205-101500-abcd.txt.age
 
 ### Operator CLI: links without the owner session
 
-For an operator with a shell on the relay host. It runs inside the relay container, against the relay's own config, database and audit log, with the same validation and caps as the owner form. Never use `-u root`.
+For an operator with a shell on the relay host. It runs inside the relay container, against the relay's own config, database and audit log, with the same validation and caps as the owner form. The CLI refuses a uid that does not own the state (default exec user is the image's 10001; never `-u root`) and never creates a database or audit file.
 
 ```bash
 # on the relay host (howard): text invite, one submission, 7 days
