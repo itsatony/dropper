@@ -15,10 +15,11 @@ const (
 	ModeAgent        = "agent"
 	ModeOpen         = "open"
 	ModeKeygen       = "keygen"
+	ModeLink         = "link"
 	KeygenUsage      = "usage: dropper keygen <identity-file>   (prints only the public recipient)\n"
 	KeygenFileFormat = "# public key: %s\n%s\n"
 	ModeVersion      = "version"
-	UsageFormat      = "usage: dropper <relay|agent|open|keygen|version> [flags]\n"
+	UsageFormat      = "usage: dropper <relay|agent|open|keygen|link|version> [flags]\n"
 	FatalFormat      = "fatal: %v\n"
 	FlagConfigName   = "config"
 	FlagConfigUsage  = "path to config file"
@@ -778,4 +779,55 @@ CREATE TABLE IF NOT EXISTS links (
   revoked INTEGER NOT NULL DEFAULT 0
 );
 `
+)
+
+// --- Operator CLI (dropper link ...) ---
+
+const (
+	OperatorCreator       = "operator-cli"
+	OperatorVia           = "operator-cli"
+	LinkSubCreate         = "create"
+	LinkSubList           = "list"
+	LinkSubRevoke         = "revoke"
+	LinkUsage             = "usage: dropper link create --operator --config <relay.yaml> --kind text|file --target <machine> --root code|tmp --subdir <name> [flags]\n       dropper link list --config <relay.yaml>\n       dropper link revoke --operator --config <relay.yaml> <link-id>\n"
+	FlagOperator          = "operator"
+	FlagOperatorUsage     = "confirm this is an operator action on the relay's own state (required)"
+	FlagYes               = "yes"
+	FlagYesUsage          = "allow running without a terminal on stdin (scripts)"
+	FlagAs                = "as"
+	FlagAsUsage           = "free-text name of the human running this (recorded in the audit line, self-asserted)"
+	FlagKind              = "kind"
+	FlagKindUsage         = "text or file"
+	FlagTarget            = "target"
+	FlagRoot              = "root"
+	FlagSubdir            = "subdir"
+	FlagLabel             = "label"
+	FlagMaxSize           = "max-size"
+	FlagMaxCount          = "max-count"
+	FlagMaxTotal          = "max-total"
+	FlagMaxLength         = "max-length"
+	FlagMaxSubmissions    = "max-submissions"
+	FlagExpires           = "expires"
+	OperatorKindFile      = "file"
+	OperatorAsMaxLen      = 64
+	FlagNumberCeiling     = int64(1) << 40
+	DaysSuffix            = "d"
+	ErrMsgOperatorFlag    = "refusing: pass --operator to confirm this is an operator action"
+	ErrMsgOperatorTTY     = "refusing: stdin is not a terminal; run with a TTY (podman exec -it) or pass --yes"
+	ErrMsgOperatorKind    = "--kind must be text or file"
+	ErrMsgOperatorExpires = "--expires must be a positive duration such as 7d, 36h or 90m"
+	ErrMsgOperatorAs      = "--as must be printable text of at most 64 bytes"
+	ErrMsgOperatorMix     = "flag does not apply to this link kind"
+	ErrMsgOperatorArgs    = "unexpected arguments"
+	ErrMsgOperatorLinkID  = "expected exactly one link id"
+	ErrMsgOperatorAudit   = "audit log is not writable; refusing to change state without an audit trail"
+	ErrMsgOperatorStdout  = "link was created but could not be printed; revoke it by id"
+	OperatorSummaryFormat = "link %s created (%s -> %s:%s/%s, expires %s); URL follows on stdout, it is shown once\n"
+	OperatorRevokedFormat = "link %s revoked\n"
+	OperatorListHeader    = "ID\tKIND\tTARGET\tPATH\tUSED\tEXPIRES\tSTATE\tLABEL\n"
+	OperatorListRowFormat = "%s\t%s\t%s\t%s/%s\t%d/%d\t%s\t%s\t%s\n"
+	OperatorStateActive   = "active"
+	OperatorStateRevoked  = "revoked"
+	OperatorStateExpired  = "expired"
+	OperatorStateUsedUp   = "used-up"
 )

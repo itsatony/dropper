@@ -40,3 +40,10 @@ func TestRunOpenNeedsExactlyOneArgument(t *testing.T) {
 	version.Reset()
 	assert.Error(t, run([]string{"open", "a", "b"}))
 }
+
+func TestRunLinkNeedsSubcommandAndOperatorFlag(t *testing.T) {
+	resetVersion(t)
+	assert.Error(t, run([]string{"link"}))
+	version.Reset()
+	assert.Error(t, run([]string{"link", "create", "--kind", "text"}), "refused without --operator")
+}

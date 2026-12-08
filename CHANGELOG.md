@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-08
+
+### Added
+- `dropper link create|list|revoke`: operator CLI for creating share/text links without the owner SSO session. It runs inside the relay container (`podman exec -it dropper-relay dropper link ...`) against the relay's own config, SQLite store and audit log, and calls the same `BuildLink` and `Store.CreateLink` the owner route uses (same caps: 30 d expiry, size/count/text ceilings, name rule, known target)
+- `create` prints the full link URL once on stdout (nothing else secret anywhere); only sha256(token) is stored. Flags mirror the owner form: `--kind text|file --target --root --subdir --label --max-size (MiB) --max-count --max-total (MiB) --max-length (KiB) --max-submissions --expires (7d default)`
+- Explicit operator intent: `create` and `revoke` need `--operator`, and refuse when stdin is not a terminal unless `--yes` is given; `list` is read-only and needs neither
+- Audit lines for CLI actions carry `actor: operator-cli`, `via`, `os_user`, `uid` and the self-asserted `--as` name; the batch creator is `operator-cli`, never the owner sub. The CLI refuses to change anything when the audit log is not writable
+- ADR-010 records why this is `podman exec` and not an admin socket
+
 ## [1.1.0] - 2026-12-05
 
 ### Added

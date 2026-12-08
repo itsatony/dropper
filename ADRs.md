@@ -133,3 +133,20 @@
 - Sessions survive restarts (stateless) and die after 12 h
 - Share-link tokens appear in no log: request logs carry the route pattern, not the path
 - The callback hands over to `/` through a same-site meta refresh so the Strict cookie is sent
+
+## ADR-010: Operator CLI via `podman exec`, not an admin socket
+
+**Date:** 2026-12-08
+**Status:** Accepted
+
+**Context:** Links can only be created behind the owner's OIDC session. An operator with a shell on the relay host needs a way to create (and list/revoke) links without it.
+
+**Decision:** `dropper link create|list|revoke` is a subcommand of the same binary, run with `podman exec -it dropper-relay dropper link ...`. It loads the relay's own config, opens the same SQLite file and audit log, and calls `BuildLink` and `Store.CreateLink` (the owner handler's code), never the relay server (no listener, no spool sweep).
+
+**Why not an admin unix socket:** a socket adds a second server surface, a second auth model and an always-on code path in the public relay for a rare action; reachability would be filesystem permissions on a socket inside a container, which `podman exec` already gives with less code. The attack surface of the relay does not change at all with the exec design.
+
+**Why exec is safe with a live relay:** the store opens SQLite with `journal_mode(WAL)` and `busy_timeout(5000)`; both processes run in the same container, so they share the same `-shm` mapping and file locks; `CreateLink` is one transaction and a concurrent writer waits up to 5 s. The audit log is opened `O_APPEND` and each entry is one `write`, so lines interleave without tearing; logrotate's SIGHUP reopen only concerns the relay's handle. Never run it as root (`-u root`): it would create root-owned `-wal`/`-shm` files the relay (uid 10001) cannot use.
+
+**Operator intent:** `--operator` is required for `create` and `revoke`, and stdin must be a terminal unless `--yes` is given. This stops an accidental pipe or cron job from minting links, and makes every use deliberate in shell history. It is not a security boundary: host-level access to the container is the boundary. The creator is recorded as `operator-cli` with the container-side OS user/uid and a self-asserted `--as`; the owner sub is never used.
+
+**Consequences:** operator-created links show on the owner page's link list (Revoke works), but their batches do not appear in "recent batches" (that list is filtered by creator); they are not deletable from the owner UI, only revocable.

@@ -87,6 +87,25 @@ vsec get dropper.textdrop.identity | dropper open 20261205-101500-abcd.txt.age
 
 `dropper open` accepts a raw `AGE-SECRET-KEY-1...` line or vsec's `export VAR='AGE-SECRET-KEY-1...'` line (parsed, not guessed) on stdin and prints the plaintext to stdout; it never writes it to disk.
 
+### Operator CLI: links without the owner session
+
+For an operator with a shell on the relay host. It runs inside the relay container, against the relay's own config, database and audit log, with the same validation and caps as the owner form. Never use `-u root`.
+
+```bash
+# on the relay host (howard): text invite, one submission, 7 days
+podman exec -it dropper-relay dropper link create --operator --config /etc/dropper/relay.yaml \
+  --kind text --target babylon --root code --subdir invite-bob --label "bob's note" --as "$USER"
+
+# file link: 4 files of at most 50 MiB, 3 days
+podman exec -it dropper-relay dropper link create --operator --config /etc/dropper/relay.yaml \
+  --kind file --target babylon --root tmp --subdir from-bob --max-size 50 --max-count 4 --expires 3d --as "$USER"
+
+podman exec dropper-relay dropper link list --config /etc/dropper/relay.yaml
+podman exec -it dropper-relay dropper link revoke --operator --config /etc/dropper/relay.yaml <link-id>
+```
+
+`create` prints the full URL once on stdout (the store keeps only its sha256; it cannot be shown again, only revoked). Flags: `--kind text|file`, `--target`, `--root code|tmp`, `--subdir`, `--label`, `--max-size` (MiB) / `--max-count` / `--max-total` (MiB) for files, `--max-length` (KiB) / `--max-submissions` for text, `--expires` (`7d` default, max `30d`, or e.g. `36h`). `--operator` is required; without a terminal on stdin (`-it` missing) it refuses unless `--yes`. The audit line has `actor: operator-cli`, `os_user`, `uid` and `--as`. See ADR-010.
+
 ## Configuration
 
 See `configs/relay.example.yaml` and `configs/agent.example.yaml` (every key is commented). Environment overrides (relay): `DROPPER_RELAY_LISTEN_PORT`, `_PUBLIC_URL`, `_STATE_DIR`, `_AUDIT_LOG_PATH`, `_SESSION_KEY`, `_TEXT_RECIPIENT`, `_OIDC_ISSUER_URL`, `_OIDC_CLIENT_ID`, `_OIDC_CLIENT_SECRET`, `_OIDC_REDIRECT_URL`, `_OIDC_OWNER_EMAIL`, `_LOGGING_LEVEL`, `_LOGGING_FORMAT`. Agent: `DROPPER_AGENT_RELAY_URL`, `_AGENT_NAME`, `_TOKEN_FILE`, `_IDENTITY_FILE`, `_LOGGING_LEVEL`. Secrets never appear in logs.
