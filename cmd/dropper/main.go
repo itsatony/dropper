@@ -39,6 +39,8 @@ func run(args []string) error {
 		return runOpen(rest)
 	case dropper.ModeKeygen:
 		return runKeygen(rest)
+	case dropper.ModeLink:
+		return dropper.RunLink(rest, dropper.DefaultOperatorEnv())
 	case dropper.ModeVersion:
 		fmt.Println(version.MustGet().Project.Version)
 		return nil

@@ -24,6 +24,10 @@ type AuditEntry struct {
 	BatchID   string `json:"batch_id,omitempty"` // delivery batch
 	LinkID    string `json:"link_id,omitempty"`  // share link id (never the token)
 	Length    *int   `json:"length,omitempty"`   // text length only, never the text
+	Via       string `json:"via,omitempty"`      // "operator-cli" for actions from the host CLI
+	OSUser    string `json:"os_user,omitempty"`  // OS user of the CLI process (inside the container)
+	UID       string `json:"uid,omitempty"`      // OS uid of the CLI process
+	AsName    string `json:"as,omitempty"`       // self-asserted operator name (--as)
 }
 
 // AuditLogger writes audit entries as JSON lines to an append-only log file.
@@ -160,4 +164,36 @@ func (a *AuditLogger) Close() error {
 		return fmt.Errorf("%s: %w", ErrMsgAuditClose, err)
 	}
 	return nil
+}
+
+// OpenExistingAuditLogger opens an audit log that must already exist (no O_CREATE), so a
+// wrong config or uid can never mint a fresh audit file. Used by the operator CLI.
+func OpenExistingAuditLogger(path string, logger *slog.Logger) (*AuditLogger, error) {
+	if path == "" {
+		return nil, fmt.Errorf("%s: empty path", ErrMsgAuditOpen)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, FilePermissions)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", ErrMsgAuditOpen, err)
+	}
+	return &AuditLogger{file: f, path: path, logger: logger, enabled: true}, nil
+}
+
+// LogErr is Log that reports a failed write, for callers that must not lose the line.
+func (a *AuditLogger) LogErr(entry AuditEntry) error {
+	if entry.Timestamp == "" {
+		entry.Timestamp = time.Now().UTC().Format(AuditTimestampFormat)
+	}
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.enabled || a.file == nil {
+		return fmt.Errorf("%s: closed", ErrMsgAuditOpen)
+	}
+	_, err = a.file.Write(data)
+	return err
 }

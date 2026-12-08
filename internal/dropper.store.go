@@ -106,6 +106,21 @@ func OpenStore(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+// OpenStoreReadOnly opens an existing database read-only: no schema, no migration, no
+// journal-mode change. With WAL it needs the -wal/-shm files of a live relay (or a clean db).
+func OpenStoreReadOnly(path string) (*Store, error) {
+	db, err := sql.Open(SQLiteDriver, fmt.Sprintf(SQLiteDSNReadOnly, path))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", ErrMsgStoreOpen, err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("%s: %w", ErrMsgStoreOpen, err)
+	}
+	return &Store{db: db}, nil
+}
+
 // migrateFilePaths adds the written_path / local_path columns to a database created
 // before 1.1.0 (CREATE TABLE IF NOT EXISTS leaves an older files table untouched).
 func migrateFilePaths(db *sql.DB) error {

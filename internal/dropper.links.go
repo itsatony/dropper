@@ -62,7 +62,7 @@ func BuildLink(p LinkParams, now time.Time, creator string, maxUpload int64, kno
 	if err := ValidateName(p.Subdir); err != nil {
 		return bad(err.Error())
 	}
-	if len(p.Label) > MaxLabelLen || strings.IndexFunc(p.Label, unicode.IsControl) >= 0 {
+	if len(p.Label) > MaxLabelLen || strings.IndexFunc(p.Label, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
 		return bad(FormFieldLabel)
 	}
 	if p.Expiry <= 0 {

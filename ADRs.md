@@ -133,3 +133,24 @@
 - Sessions survive restarts (stateless) and die after 12 h
 - Share-link tokens appear in no log: request logs carry the route pattern, not the path
 - The callback hands over to `/` through a same-site meta refresh so the Strict cookie is sent
+
+## ADR-010: Operator CLI via `podman exec`, not an admin socket
+
+**Date:** 2026-12-08
+**Status:** Accepted
+
+**Context:** Links can only be created behind the owner's OIDC session. An operator with a shell on the relay host needs a way to create (and list/revoke) links without it.
+
+**Decision:** `dropper link create|list|revoke` is a subcommand of the same binary, run with `podman exec -it dropper-relay dropper link ...`. It loads the relay's own config, opens the same SQLite file and audit log, and calls `BuildLink` and `Store.CreateLink` (the owner handler's code), never the relay server (no listener, no spool sweep).
+
+**Why not an admin unix socket:** a socket adds a second server surface, a second auth model and an always-on code path in the public relay for a rare action; reachability would be filesystem permissions on a socket inside a container, which `podman exec` already gives with less code. The attack surface of the relay does not change at all with the exec design.
+
+**Why exec is safe with a live relay:** the store opens SQLite with `journal_mode(WAL)` and `busy_timeout(5000)`; both processes run in the same container, so they share the same `-shm` mapping and file locks; `CreateLink` is one transaction and a concurrent writer waits up to 5 s. The audit log is opened `O_APPEND` and each entry is one `write`, so lines interleave without tearing; logrotate's SIGHUP reopen only concerns the relay's handle. The CLI refuses unless its uid owns the state dir and `dropper.db` (run as the relay user: `podman exec -u 10001 ...`, which is also the image default); root would create root-owned `-wal`/`-shm` files the relay cannot use.
+
+**Never creates state:** a missing `dropper.db` or audit file is refused (the audit file is opened without `O_CREATE`), so a wrong `--config` or uid cannot mint a fresh database or audit log. `list` opens SQLite `mode=ro` (no schema, no migration, no audit logger) and works with an unwritable audit log.
+
+**Audit completeness:** for `create` and `revoke` the audit line is written FIRST with a write that reports errors; if it cannot be written nothing is changed. If the change then fails, a second line with `success:false` follows. So a `link_create` or `link_revoke` line with no later failure line means the action was attempted and no failure was recorded; it does not prove the action happened (a crash between the line and the change leaves no trace). After a crash, verify with `dropper link list`. No link can exist without its line. Refused attempts (missing `--operator`, validation errors, wrong uid) are not audited. Re-revoking an already revoked link says so on stderr, exits 0 and writes no second line.
+
+**Operator intent:** `--operator` is required for `create` and `revoke`, and stdin must be a terminal unless `--yes` is given. This stops an accidental pipe or cron job from minting links, and makes every use deliberate in shell history. `--operator`/`--yes` is an intent guard, NOT a security boundary: anyone who can `podman exec` into the container already has full write access to the database, config and secrets; host-level access is the boundary. The creator is recorded as `operator-cli` with the container-side OS user/uid and a self-asserted `--as` (the user can type anything; `os_user`/`uid` are the container-side user, normally `dropper`/10001, not the human); the owner sub is never used.
+
+**Consequences:** operator-created links show on the owner page's link list (Revoke works), but their batches do not appear in "recent batches" (that list is filtered by creator); they are not deletable from the owner UI, only revocable.

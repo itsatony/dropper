@@ -545,7 +545,7 @@ func (rl *Relay) handleLinkCreate(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return -1
 		}
-		return n
+		return clampFlag(n) // huge numbers must not wrap in the MiB/KiB multiplications
 	}
 	p := LinkParams{
 		Kind: f.Get(FormFieldKind), Target: f.Get(FormFieldMachine), Root: f.Get(FormFieldRoot),
@@ -555,7 +555,7 @@ func (rl *Relay) handleLinkCreate(w http.ResponseWriter, r *http.Request) {
 		MaxTotalBytes:  num(FormFieldMaxTot, 0) * BytesPerMiB,
 		MaxTextLen:     int(num(FormFieldMaxText, int64(DefaultTextMaxLen/BytesPerKiB)) * BytesPerKiB),
 		MaxSubmissions: int(num(FormFieldMaxSubm, DefaultTextMaxSubmissions)),
-		Expiry:         time.Duration(num(FormFieldExpiry, int64(DefaultLinkExpiry/time.Hour/HoursPerDay))) * HoursPerDay * time.Hour,
+		Expiry:         time.Duration(min(num(FormFieldExpiry, int64(DefaultLinkExpiry/time.Hour/HoursPerDay)), MaxExpiryDaysClamp)) * HoursPerDay * time.Hour,
 	}
 	owner := ownerEmail(r)
 	link, batch, token, err := BuildLink(p, rl.now().UTC(), owner, rc.MaxUploadBytes, func(n string) bool { _, ok := rc.AgentByName(n); return ok })
