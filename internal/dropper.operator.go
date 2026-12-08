@@ -171,6 +171,17 @@ func fileOwnerUID(path string) (int, bool) {
 	return int(sys.Uid), true
 }
 
+// requireStateOwner refuses a uid that does not own both the state dir and the database.
+func requireStateOwner(env OperatorEnv, stateDir, dbPath string) error {
+	me := env.Getuid()
+	for _, p := range []string{stateDir, dbPath} {
+		if owner, ok := fileOwnerUID(p); !ok || owner != me {
+			return errors.New(ErrMsgOperatorUID)
+		}
+	}
+	return nil
+}
+
 // openOperatorState opens the relay's own store and (existing) audit log for a state-changing
 // verb. It never starts the relay (no listener, no spool sweep) and never creates state: it
 // refuses a uid that owns neither the state dir nor the database (root would create root-owned
@@ -181,11 +192,8 @@ func openOperatorState(env OperatorEnv, configPath string) (*Config, *Store, *Au
 		return nil, nil, nil, err
 	}
 	rc := &cfg.Relay
-	me := env.Getuid()
-	for _, p := range []string{rc.StateDir, dbPath} {
-		if owner, ok := fileOwnerUID(p); !ok || owner != me {
-			return nil, nil, nil, errors.New(ErrMsgOperatorUID)
-		}
+	if err := requireStateOwner(env, rc.StateDir, dbPath); err != nil {
+		return nil, nil, nil, err
 	}
 	audit, err := OpenExistingAuditLogger(rc.AuditLogPath, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
@@ -201,8 +209,12 @@ func openOperatorState(env OperatorEnv, configPath string) (*Config, *Store, *Au
 
 // openOperatorReadOnly opens the store read-only: no schema, no migration, no audit logger.
 func openOperatorReadOnly(env OperatorEnv, configPath string) (*Store, error) {
-	_, dbPath, err := loadRelayConfig(env, configPath)
+	cfg, dbPath, err := loadRelayConfig(env, configPath)
 	if err != nil {
+		return nil, err
+	}
+	// Even read-only, SQLite may create -shm/-wal next to a WAL db when the relay is down.
+	if err := requireStateOwner(env, cfg.Relay.StateDir, dbPath); err != nil {
 		return nil, err
 	}
 	return OpenStoreReadOnly(dbPath)
