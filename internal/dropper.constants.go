@@ -333,7 +333,12 @@ const (
 	ValueNoSniff            = "nosniff"
 	ValueFrameDeny          = "DENY"
 	ValueCSPDefault         = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
-	ValueReferrerPolicy     = "no-referrer"
+	// ValueReferrerPolicy is same-origin, NOT no-referrer: under no-referrer a browser serialises
+	// the Origin of a plain HTML form POST as "null" (Fetch spec, "serializing a request origin"),
+	// which CSRFMiddleware rightly refuses, so every text-drop submit failed with csrf_rejected
+	// (2026-12-09). same-origin still sends no Referer to any other site, so the link token in
+	// /s/<token> never leaves dropper; same-origin requests keep their real Origin.
+	ValueReferrerPolicy     = "same-origin"
 	ValuePermissionsPolicy  = "camera=(), microphone=(), geolocation=()"
 	ValueXPermittedCDP      = "none"
 	DispositionFilenameKey  = "filename"
