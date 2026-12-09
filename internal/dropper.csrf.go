@@ -62,8 +62,10 @@ func CSRFMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 				return
 			}
 
+			// Log only the Referer's host: under Referrer-Policy same-origin a same-origin
+			// Referer can carry a share-link token (/s/<token>), which must never reach a log.
 			logger.Warn(LogMsgCSRFRejected,
-				LogFieldReferer, referer,
+				LogFieldReferer, refererHost,
 				LogFieldExpected, expectedHost,
 				LogFieldIP, clientIP(r),
 			)
