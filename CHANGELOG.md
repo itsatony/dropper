@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [1.2.1] - 2026-12-09
 
 ### Fixed
-- Text-drop (and any plain form) submissions failed with `csrf_rejected` / "request origin does not match server host": the relay sent `Referrer-Policy: no-referrer`, under which browsers serialise a form POST's Origin as `null`. The policy is now `same-origin`: the link token still never reaches another site in a Referer, and same-origin POSTs carry their real Origin. CSRF is unchanged and still refuses `Origin: null`.
+- Text-drop submissions and logout (and the owner forms when htmx did not load) failed with `csrf_rejected` / "request origin does not match server host": the relay sent `Referrer-Policy: no-referrer`, under which browsers serialise a form POST's Origin as `null`. The policy is now `same-origin`: the link token still never reaches another site in a Referer, and same-origin POSTs carry their real Origin. CSRF is unchanged and still refuses `Origin: null`. A refused Referer is now logged by host only, so a share-link token can never reach the log.
 
 ## [1.2.0] - 2026-12-08
 
