@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,26 +27,30 @@ import (
 
 // Relay is the dropper relay server: owner UI, share pages and the agent API.
 type Relay struct {
-	cfg           *Config
-	logger        *slog.Logger
-	store         *Store
-	spool         *Spool
-	audit         *AuditLogger
-	oidc          *OIDCAuth
-	ts            *TemplateSet
-	shareRL       *RateLimiter
-	authRL        *RateLimiter
-	agentRL       *RateLimiter
-	router        *chi.Mux
-	siteRouter    *chi.Mux
-	serveInflight atomic.Int64
-	srv           *http.Server
-	now           func() time.Time
-	workTick      time.Duration
-	readTimeout   time.Duration
-	uploadIdle    time.Duration
-	uploadCeiling time.Duration
-	uploadHardMax time.Duration
+	cfg            *Config
+	logger         *slog.Logger
+	store          *Store
+	spool          *Spool
+	audit          *AuditLogger
+	oidc           *OIDCAuth
+	ts             *TemplateSet
+	shareRL        *RateLimiter
+	authRL         *RateLimiter
+	agentRL        *RateLimiter
+	router         *chi.Mux
+	siteRouter     *chi.Mux
+	tunnels        tunnels
+	tunnelRT       *http.Transport
+	previewProxy   *httputil.ReverseProxy
+	previewRecheck time.Duration
+	serveInflight  atomic.Int64
+	srv            *http.Server
+	now            func() time.Time
+	workTick       time.Duration
+	readTimeout    time.Duration
+	uploadIdle     time.Duration
+	uploadCeiling  time.Duration
+	uploadHardMax  time.Duration
 
 	msrv       *http.Server
 	gate       spoolGate
@@ -61,8 +66,8 @@ type RelayOptions struct {
 	OIDC     *OIDCAuth
 	Now      func() time.Time
 	WorkTick time.Duration
-	// ReadTimeout, UploadIdle and UploadCeiling override the defaults (tests).
-	ReadTimeout, UploadIdle, UploadCeiling, UploadHardMax time.Duration
+	// ReadTimeout, UploadIdle, UploadCeiling and PreviewRecheck override the defaults (tests).
+	ReadTimeout, UploadIdle, UploadCeiling, UploadHardMax, PreviewRecheck time.Duration
 }
 
 // NewRelay wires the relay: state, spool, audit, templates, routes and middleware.
@@ -121,6 +126,12 @@ func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts
 	if rl.oidc == nil {
 		rl.oidc = NewOIDCAuth(rc.OIDC, nil)
 	}
+	rl.tunnelRT = rl.newTunnelTransport()
+	rl.previewProxy = rl.newPreviewProxy()
+	rl.previewRecheck = opts.PreviewRecheck
+	if rl.previewRecheck <= 0 {
+		rl.previewRecheck = PreviewRecheck
+	}
 	if err := ensureDir(rl.sitesDir()); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -171,6 +182,8 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", ErrMsgStaticFSSub, err)
 		}
+		r.Get(RouteManifest, staticFile(staticFS, StaticManifest, ContentTypeManifest))
+		r.Get(RouteServiceWorker, staticFile(staticFS, StaticServiceWorker, ContentTypeJavaScript))
 		r.Handle(RouteStatic, http.StripPrefix(StaticURLPrefix, http.FileServer(noListFS{http.FS(sub)})))
 	}
 
@@ -199,6 +212,14 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 		r.Post(RouteServeStop, rl.handleServeStop)
 		r.Post(RouteServeRemove, rl.handleServeRemove)
 		r.Get(RouteServeOpen, rl.handleServeOpen)
+		r.Post(RoutePreviews, rl.handlePreviewCreate)
+		r.Get(RouteFiles, rl.handleFilesPage)
+		r.Get(RouteFilesDownload, rl.handleFilesDownload)
+		r.Get(RouteMachines, rl.handleMachinesPage)
+		r.Post(RouteMachineAction, rl.handleMachineAction)
+		r.Get(RouteClipboard, rl.ownerPageHandler(PageClipboard))
+		r.Post(RouteClipboard, rl.handleClipAdd)
+		r.Post(RouteClipRemove, rl.handleClipRemove)
 	})
 
 	// Download pages (public items for everyone, private ones for the owner).
@@ -220,6 +241,7 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 		r.Post(RouteAgentAck, rl.handleAgentAck)
 		r.Post(RouteAgentHeartbeat, rl.handleAgentHeartbeat)
 		r.Post(RouteAgentServe, rl.handleAgentServe)
+		r.Get(RouteAgentTunnel, rl.handleAgentTunnel)
 	})
 	rl.router = r
 	return nil
@@ -272,6 +294,7 @@ func (rl *Relay) StartBackground() {
 func (rl *Relay) Shutdown(ctx context.Context) error {
 	rl.logger.Info(LogMsgShutdownStarted)
 	rl.stopOnce.Do(func() { close(rl.stop) })
+	rl.tunnels.closeAll()
 	err := rl.srv.Shutdown(ctx)
 	if rl.msrv != nil {
 		_ = rl.msrv.Shutdown(ctx)
@@ -306,6 +329,9 @@ func (rl *Relay) purgeLoop() {
 
 func (rl *Relay) purgeOnce() {
 	rl.expireServed()
+	if err := rl.store.PurgeClips(rl.now()); err != nil {
+		rl.logger.Error(LogMsgPurgeFailed, LogFieldError, err)
+	}
 	if err := rl.store.PurgeHidden(); err != nil {
 		rl.logger.Error(LogMsgPurgeFailed, LogFieldError, err)
 	}
@@ -517,9 +543,8 @@ func isUploadRequest(r *http.Request) bool {
 }
 
 // readDeadlines bounds how long a client may take to deliver a request. Uploads get a
-// per-read idle deadline plus an absolute ceiling; EVERY other request, including every
-// /agent/v1 request before authentication, gets a fixed deadline. Only an authenticated
-// agent GET (work long-poll, blob) clears it (see agentAuth).
+// per-read idle deadline plus an absolute ceiling; every other request with a body,
+// including every /agent/v1 request before authentication, gets a fixed deadline.
 func (rl *Relay) readDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
@@ -537,6 +562,10 @@ func (rl *Relay) readDeadlines(next http.Handler) http.Handler {
 				absolute = time.Now().Add(rl.uploadHardMax) // an agent streams a folder without declaring its size
 			}
 			r.Body = &idleBody{rc: rc, body: r.Body, idle: rl.uploadIdle, absolute: absolute}
+		} else if r.Body == http.NoBody {
+			// Nothing left to read. A deadline passing during a long response would cancel the
+			// context of this request AND of later ones on the same (proxy-pooled) connection.
+			_ = rc.SetReadDeadline(time.Time{})
 		} else {
 			_ = rc.SetReadDeadline(time.Now().Add(rl.readTimeout))
 		}

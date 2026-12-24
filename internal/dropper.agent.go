@@ -77,6 +77,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	hbCtx, stopHB := context.WithCancel(ctx)
 	defer stopHB()
 	go a.heartbeatLoop(hbCtx)
+	tunnelDone := make(chan struct{})
+	go func() { defer close(tunnelDone); a.tunnelLoop(hbCtx) }()
+	defer func() { stopHB(); <-tunnelDone }()
 	backoff := a.bmin
 	for ctx.Err() == nil {
 		cmds, err := a.poll(ctx)

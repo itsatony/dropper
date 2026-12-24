@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"math"
 	"net/http"
 	"path"
 	"strings"
@@ -20,6 +21,7 @@ type TemplateSet struct {
 func templateFuncMap() template.FuncMap {
 	return template.FuncMap{
 		"formatSize":    FormatFileSize,
+		"formatBytes":   func(n uint64) string { return FormatFileSize(int64(min(n, math.MaxInt64))) }, //nolint:gosec // clamped
 		"formatSizePtr": func(n *int64) string { return FormatFileSize(*n) },
 		"formatTime":    func(t time.Time) string { return t.UTC().Format(ModTimeDisplay) },
 		"rootLabel":     RootLabel,
@@ -67,13 +69,16 @@ func NewTemplateSet(templateFS fs.FS) (*TemplateSet, error) {
 		return nil, fmt.Errorf("%s: %w", ErrMsgTemplateParse, err)
 	}
 	pageFiles := map[string]string{
-		PageOwner:    TemplateOwner,
-		PageLinks:    TemplateLinks,
-		PageServe:    TemplateServe,
-		PageLogs:     TemplateLogs,
-		PageDownload: TemplateDownload,
-		PageShare:    TemplateShare,
-		PageGone:     TemplateGone,
+		PageOwner:     TemplateOwner,
+		PageLinks:     TemplateLinks,
+		PageServe:     TemplateServe,
+		PageLogs:      TemplateLogs,
+		PageFiles:     TemplateFiles,
+		PageMachines:  TemplateMachines,
+		PageClipboard: TemplateClipboard,
+		PageDownload:  TemplateDownload,
+		PageShare:     TemplateShare,
+		PageGone:      TemplateGone,
 	}
 	pages := make(map[string]*template.Template, len(pageFiles))
 	for name, file := range pageFiles {

@@ -95,7 +95,7 @@ func OpenStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("%s: %w", ErrMsgStoreOpen, err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(SQLSchema + SQLSchemaServed); err != nil {
+	if _, err := db.Exec(SQLSchema + SQLSchemaServed + SQLSchemaClips); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("%s: %w", ErrMsgStoreOpen, err)
 	}

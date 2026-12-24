@@ -317,7 +317,9 @@ func (rl *Relay) handleServeUpdate(w http.ResponseWriter, r *http.Request) {
 		v.ExpiresAt, err = parseServeExpiry(f, rl.now().UTC())
 	}
 	if err == nil {
-		v.Public, v.Zip = formBool(f, FormFieldPublic), formBool(f, FormFieldZip)
+		// a live preview reaches into a machine: it can never be made public
+		v.Public = formBool(f, FormFieldPublic) && !v.Preview()
+		v.Zip = formBool(f, FormFieldZip) && !v.Preview()
 		err = rl.store.UpdateServed(v)
 	}
 	if err != nil {

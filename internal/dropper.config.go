@@ -336,7 +336,9 @@ type AgentConfig struct {
 	TokenFile     string            `mapstructure:"token_file" validate:"required"`
 	IdentityFile  string            `mapstructure:"identity_file" validate:"required"`
 	AllowedRoots  map[string]string `mapstructure:"allowed_roots"`
-	ServeRoots    []string          `mapstructure:"serve_roots"` // folders this machine may serve from; empty = none
+	ServeRoots    []string          `mapstructure:"serve_roots"`   // folders this machine may serve from; empty = none
+	PreviewPorts  []string          `mapstructure:"preview_ports"` // local ports for live previews; empty = none
+	Actions       []AgentAction     `mapstructure:"actions"`       // commands the owner may start; empty = none
 	ManifestPath  string            `mapstructure:"manifest_path"`
 	MaxFileBytes  int64             `mapstructure:"max_file_bytes"`
 	MaxBatchBytes int64             `mapstructure:"max_batch_bytes"`
@@ -345,6 +347,7 @@ type AgentConfig struct {
 	token    string
 	identity age.Identity
 	home     string
+	ports    []portRange
 }
 
 // AgentFileConfig wraps the agent section.
@@ -439,6 +442,9 @@ func (c *AgentConfig) resolve() error {
 		if c.ServeRoots[i] = filepath.Clean(ExpandHome(p, home)); !filepath.IsAbs(c.ServeRoots[i]) {
 			return fmt.Errorf("%s: %q", ErrMsgConfigServeRoot, p)
 		}
+	}
+	if err := c.resolveRemote(); err != nil {
+		return err
 	}
 	if c.ManifestPath == "" {
 		c.ManifestPath = filepath.Join(home, DefaultAgentManifestRel)
