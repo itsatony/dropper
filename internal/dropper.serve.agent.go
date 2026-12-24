@@ -138,7 +138,7 @@ func resolveServePath(cfg *AgentConfig, p string) (base, rel string, err error) 
 		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
-		st, err := os.Stat(real)
+		st, err := os.Stat(real) //nolint:gosec // just checked to lie below a serve root
 		if err != nil {
 			return "", "", errors.New(ErrMsgFetchMissing)
 		}
