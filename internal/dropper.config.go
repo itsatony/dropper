@@ -43,6 +43,8 @@ type RelayConfig struct {
 	ListenAddr         string        `mapstructure:"listen_addr" validate:"required"`
 	MaxSpoolBytes      int64         `mapstructure:"max_spool_bytes" validate:"required,min=1024"`
 	MaxPartsPerRequest int           `mapstructure:"max_parts_per_request" validate:"required,min=1"`
+	ServeDomain        string        `mapstructure:"serve_domain"`
+	MaxServeBytes      int64         `mapstructure:"max_serve_bytes"`
 	TextRecipient      string        `mapstructure:"text_recipient" validate:"required"`
 	OIDC               OIDCConfig    `mapstructure:"oidc" validate:"required"`
 	Agents             []AgentEntry  `mapstructure:"agents" validate:"required,min=1,dive"`
@@ -191,6 +193,9 @@ func (c *RelayConfig) resolve() error {
 		return fmt.Errorf("%s", ErrMsgConfigPublicURL)
 	}
 	c.PublicURL = strings.TrimRight(c.PublicURL, "/")
+	if err := c.resolveServe(); err != nil {
+		return err
+	}
 
 	key, err := secretValue(c.SessionKey, c.SessionKeyFile)
 	if err != nil {
@@ -230,6 +235,26 @@ func (c *RelayConfig) resolve() error {
 		if a.recipient, err = age.ParseX25519Recipient(a.Recipient); err != nil {
 			return fmt.Errorf("%s: agent %s: %w", ErrMsgConfigRecipient, a.Name, err)
 		}
+	}
+	return nil
+}
+
+// resolveServe defaults the website parent domain to the host of public_url.
+func (c *RelayConfig) resolveServe() error {
+	if c.ServeDomain == "" {
+		u, err := url.Parse(c.PublicURL)
+		if err != nil {
+			return err
+		}
+		c.ServeDomain = u.Hostname()
+	}
+	for _, label := range strings.Split(c.ServeDomain, ".") {
+		if !slugRE.MatchString(label) {
+			return fmt.Errorf("%s: %q", ErrMsgConfigServeDomain, c.ServeDomain)
+		}
+	}
+	if c.MaxServeBytes <= 0 {
+		c.MaxServeBytes = DefaultMaxServeBytes
 	}
 	return nil
 }
@@ -293,6 +318,8 @@ func setRelayDefaults(v *viper.Viper) {
 	v.SetDefault(ConfigKeyRelayMaxParts, DefaultMaxPartsPerRequest)
 	v.SetDefault(ConfigKeyRelayListenAddr, DefaultListenAddr)
 	v.SetDefault(ConfigKeyRelayMaxSpool, DefaultMaxSpoolBytes)
+	v.SetDefault(ConfigKeyRelayServeDomain, "")
+	v.SetDefault(ConfigKeyRelayMaxServeBytes, DefaultMaxServeBytes)
 	v.SetDefault(ConfigKeyRelayTrustedProxies, []string{"127.0.0.1/32", "::1/128"})
 	v.SetDefault(ConfigKeyRelayOIDCRequiredRole, DefaultRequiredRealmRole)
 	v.SetDefault(ConfigKeyRelayLoggingLevel, DefaultLogLevel)
@@ -309,6 +336,7 @@ type AgentConfig struct {
 	TokenFile     string            `mapstructure:"token_file" validate:"required"`
 	IdentityFile  string            `mapstructure:"identity_file" validate:"required"`
 	AllowedRoots  map[string]string `mapstructure:"allowed_roots"`
+	ServeRoots    []string          `mapstructure:"serve_roots"` // folders this machine may serve from; empty = none
 	ManifestPath  string            `mapstructure:"manifest_path"`
 	MaxFileBytes  int64             `mapstructure:"max_file_bytes"`
 	MaxBatchBytes int64             `mapstructure:"max_batch_bytes"`
@@ -406,6 +434,11 @@ func (c *AgentConfig) resolve() error {
 			return fmt.Errorf("%s: %s", ErrMsgConfigRoots, k)
 		}
 		c.AllowedRoots[k] = ExpandHome(p, home)
+	}
+	for i, p := range c.ServeRoots {
+		if c.ServeRoots[i] = filepath.Clean(ExpandHome(p, home)); !filepath.IsAbs(c.ServeRoots[i]) {
+			return fmt.Errorf("%s: %q", ErrMsgConfigServeRoot, p)
+		}
 	}
 	if c.ManifestPath == "" {
 		c.ManifestPath = filepath.Join(home, DefaultAgentManifestRel)

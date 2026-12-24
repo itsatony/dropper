@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"strings"
 	"time"
 )
 
@@ -18,12 +19,13 @@ type TemplateSet struct {
 
 func templateFuncMap() template.FuncMap {
 	return template.FuncMap{
-		"formatSize": FormatFileSize,
-		"formatTime": func(t time.Time) string { return t.UTC().Format(ModTimeDisplay) },
-		"rootLabel":  RootLabel,
-		"batchURL":   func(id string) string { return fmt.Sprintf(RouteBatchDeleteFmt, id) },
-		"mib":        func(b int64) int64 { return b / BytesPerMiB },
-		"kib":        func(n int) int { return n / int(BytesPerKiB) },
+		"formatSize":    FormatFileSize,
+		"formatSizePtr": func(n *int64) string { return FormatFileSize(*n) },
+		"formatTime":    func(t time.Time) string { return t.UTC().Format(ModTimeDisplay) },
+		"rootLabel":     RootLabel,
+		"batchURL":      func(id string) string { return fmt.Sprintf(RouteBatchDeleteFmt, id) },
+		"mib":           func(b int64) int64 { return b / BytesPerMiB },
+		"kib":           func(n int) int { return n / int(BytesPerKiB) },
 	}
 }
 
@@ -42,20 +44,36 @@ func FormatFileSize(size int64) string {
 	return fmt.Sprintf(SizeFormatDec, f, units[i])
 }
 
+// shortDuration formats a duration to the minute without zero units: 24h, 1h30m, 5m.
+func shortDuration(d time.Duration) string {
+	s := strings.TrimSuffix(d.Round(time.Minute).String(), "0s")
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	if s == "" {
+		return "less than 1m"
+	}
+	return s
+}
+
 // NewTemplateSet parses all templates from the (embedded) filesystem.
 func NewTemplateSet(templateFS fs.FS) (*TemplateSet, error) {
 	if templateFS == nil {
 		return nil, fmt.Errorf("%s: nil filesystem", ErrMsgTemplateSet)
 	}
 	layout := path.Join(TemplateBaseDir, TemplateLayout)
-	base, err := template.New(TemplateLayout).Funcs(templateFuncMap()).ParseFS(templateFS, layout)
+	base, err := template.New(TemplateLayout).Funcs(templateFuncMap()).ParseFS(templateFS, layout, path.Join(TemplateBaseDir, TemplateShell))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ErrMsgTemplateParse, err)
 	}
 	pageFiles := map[string]string{
-		PageOwner: TemplateOwner,
-		PageShare: TemplateShare,
-		PageGone:  TemplateGone,
+		PageOwner:    TemplateOwner,
+		PageLinks:    TemplateLinks,
+		PageServe:    TemplateServe,
+		PageLogs:     TemplateLogs,
+		PageDownload: TemplateDownload,
+		PageShare:    TemplateShare,
+		PageGone:     TemplateGone,
 	}
 	pages := make(map[string]*template.Template, len(pageFiles))
 	for name, file := range pageFiles {

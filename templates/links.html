@@ -1,0 +1,62 @@
+{{define "title"}}Share links · dropper{{end}}
+{{define "content"}}{{template "shell-top" .}}
+  {{if .NewLinkURL}}
+  <section class="card highlight">
+    <h2>New link created</h2>
+    <p>Copy it now; it is shown only once (the relay stores only its hash).</p>
+    <div class="copyline"><input class="link-url" type="text" readonly value="{{.NewLinkURL}}" aria-label="New share link URL">
+    <button type="button" class="btn btn-primary copy-path" data-path="{{.NewLinkURL}}">Copy link</button></div>
+  </section>
+  {{end}}
+  <section class="card">
+    <h1>Let someone send you files or text</h1>
+    <form method="POST" action="/links" class="fields">
+      <label>Kind
+        <select name="kind"><option value="files">files</option><option value="text">text</option></select>
+      </label>
+      <label>Machine
+        <select name="machine" data-remember="target">{{range .Agents}}<option value="{{.Name}}">{{if .Label}}{{.Label}}{{else}}{{.Name}}{{end}}</option>{{end}}</select>
+      </label>
+      <label>Folder
+        <select name="root" data-remember="root">{{range .Roots}}<option value="{{.Key}}">{{.Label}}</option>{{end}}</select>
+      </label>
+      <label>Subfolder <input name="subdir" required maxlength="255" placeholder="for-alice"></label>
+      <label>Label <input name="label" maxlength="200" placeholder="shown on the page"></label>
+      <label>Expires in days (max 30) <input name="expiry_days" type="number" min="1" max="30" value="7"></label>
+      <details class="wide"><summary>Limits</summary><div class="fields">
+      <label>Max file size (MiB) <input name="max_file_mib" type="number" min="1" value="100"></label>
+      <label>Max files <input name="max_files" type="number" min="1" value="10"></label>
+      <label>Max total (MiB, 0 = none) <input name="max_total_mib" type="number" min="0" value="0"></label>
+      <label>Max text (KiB) <input name="max_text_kib" type="number" min="1" value="64"></label>
+      <label>Max text submissions <input name="max_submissions" type="number" min="1" value="1"></label>
+      </div></details>
+      <button type="submit" class="btn btn-primary">Create link</button>
+    </form>
+  </section>
+  <section class="card">
+    <h2>Your links</h2>
+    {{if .Links}}
+    <table class="table">
+      <thead><tr><th>Label</th><th>Kind</th><th>Target</th><th>Left</th><th>Expires (UTC)</th><th></th></tr></thead>
+      <tbody>
+      {{range .Links}}
+      <tr{{if not .Active}} class="ended"{{end}}>
+        <td data-label="Label">{{if .Label}}{{.Label}}{{else}}<em>(no label)</em>{{end}}</td>
+        <td data-label="Kind">{{.Kind}}</td>
+        <td data-label="Target">{{.Target}}:{{rootLabel .Root}}/{{.Subdir}}</td>
+        <td data-label="Left">{{.Remaining}}{{if eq .Kind "files"}} files{{else}} submissions{{end}}</td>
+        <td data-label="Expires">{{formatTime .ExpiresAt}}{{if .Revoked}} <span class="tag">revoked</span>{{else if not .Active}} <span class="tag">ended</span>{{end}}</td>
+        <td class="actions">{{if .Active}}
+          <form method="POST" action="/links/{{.ID}}/revoke" data-confirm="Revoke this link?">
+            <button type="submit" class="btn btn-small btn-danger">Revoke</button>
+          </form>{{else}}
+          <form method="POST" action="/links/{{.ID}}/remove">
+            <button type="submit" class="btn btn-small">Remove from list</button>
+          </form>{{end}}</td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+    {{else}}<p class="empty">No links yet.</p>{{end}}
+  </section>
+{{template "shell-bottom" .}}{{end}}

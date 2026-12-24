@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/itsatony/go-version"
 )
 
 type ctxKey int
@@ -29,19 +30,28 @@ func ownerEmail(r *http.Request) string {
 	return v
 }
 
+// sessionOwner checks the session cookie of any request.
+func (rl *Relay) sessionOwner(r *http.Request) (email, sid string, ok bool) {
+	c, err := r.Cookie(SessionCookieNameFor(rl.cfg.Relay.CookieSecure))
+	if err != nil {
+		return "", "", false
+	}
+	d, err := ParseSession(rl.cfg.Relay.SessionKeyBytes(), c.Value, rl.now())
+	if err != nil || !strings.EqualFold(d.Email, rl.cfg.Relay.OIDC.OwnerEmail) || !rl.store.SessionValid(d.SID, d.Email, rl.now()) {
+		return "", "", false
+	}
+	return d.Email, d.SID, true
+}
+
 // ownerAuth admits only requests with a valid signed session cookie. Browsers navigating
 // are redirected to /login; everything else gets 401.
 func (rl *Relay) ownerAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if c, err := r.Cookie(SessionCookieNameFor(rl.cfg.Relay.CookieSecure)); err == nil {
-			if d, err := ParseSession(rl.cfg.Relay.SessionKeyBytes(), c.Value, rl.now()); err == nil &&
-				strings.EqualFold(d.Email, rl.cfg.Relay.OIDC.OwnerEmail) &&
-				rl.store.SessionValid(d.SID, d.Email, rl.now()) {
-				ctx := context.WithValue(r.Context(), ctxOwner, d.Email)
-				ctx = context.WithValue(ctx, ctxSession, d.SID)
-				next.ServeHTTP(w, r.WithContext(ctx))
-				return
-			}
+		if email, sid, ok := rl.sessionOwner(r); ok {
+			ctx := context.WithValue(r.Context(), ctxOwner, email)
+			ctx = context.WithValue(ctx, ctxSession, sid)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
 		}
 		if r.Method == http.MethodGet && !strings.Contains(r.Header.Get(HeaderAccept), ContentTypeJSON) {
 			http.Redirect(w, r, RouteLogin, http.StatusSeeOther)
@@ -153,13 +163,26 @@ type AgentView struct {
 // RootView is one selectable root.
 type RootView struct{ Key, Label string }
 
-// OwnerPage is the template data for the owner page.
+// LinkView is a share link plus whether it still works.
+type LinkView struct {
+	Link
+	Active bool
+}
+
+// OwnerPage is the template data of every signed-in page.
 type OwnerPage struct {
+	Nav          string
+	Version      string
+	ServeDomain  string
+	Served       []ServedView
+	Logs         []LogRow
+	Filter       string
+	Filters      []string
 	Owner        string
 	Agents       []AgentView
 	Roots        []RootView
 	Batches      []BatchView
-	Links        []Link
+	Links        []LinkView
 	Banner       string
 	Error        string
 	NewLinkURL   string
@@ -167,16 +190,19 @@ type OwnerPage struct {
 	DeleteWindow string
 }
 
-func (rl *Relay) ownerPage(r *http.Request, mut func(*OwnerPage)) (*OwnerPage, error) {
+func (rl *Relay) ownerPage(r *http.Request, page string, mut func(*OwnerPage)) (*OwnerPage, error) {
 	now := rl.now()
 	seen, err := rl.store.AgentLastSeen()
 	if err != nil {
 		return nil, err
 	}
 	p := &OwnerPage{
+		Nav:          page,
+		Version:      appVersion(),
+		ServeDomain:  rl.cfg.Relay.ServeDomain,
 		Owner:        ownerEmail(r),
 		Roots:        []RootView{{RootKeyCode, RootLabelCode}, {RootKeyTmp, RootLabelTmp}},
-		DeleteWindow: rl.cfg.Relay.DeleteWindowDuration().String(),
+		DeleteWindow: shortDuration(rl.cfg.Relay.DeleteWindowDuration()),
 	}
 	for _, a := range rl.cfg.Relay.Agents {
 		v := AgentView{Name: a.Name, Label: a.Label, LastSeen: LastSeenNever}
@@ -186,10 +212,19 @@ func (rl *Relay) ownerPage(r *http.Request, mut func(*OwnerPage)) (*OwnerPage, e
 		}
 		p.Agents = append(p.Agents, v)
 	}
-	if p.Batches, err = rl.store.RecentBatches(p.Owner, now.Add(-rl.cfg.Relay.DeleteWindowDuration())); err != nil {
-		return nil, err
+	switch page {
+	case PageOwner:
+		p.Batches, err = rl.store.RecentBatches(p.Owner, now.Add(-rl.cfg.Relay.DeleteWindowDuration()))
+	case PageLinks:
+		var links []Link
+		links, err = rl.store.ListLinks()
+		for _, l := range links {
+			p.Links = append(p.Links, LinkView{Link: l, Active: l.Usable(now)})
+		}
+	case PageServe:
+		p.Served, err = rl.servedViews(now)
 	}
-	if p.Links, err = rl.store.ListLinks(); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	if _, oldest, err := rl.store.SpoolStats(now); err == nil && oldest > SpoolOldestWarnAge {
@@ -201,10 +236,10 @@ func (rl *Relay) ownerPage(r *http.Request, mut func(*OwnerPage)) (*OwnerPage, e
 	return p, nil
 }
 
-func (rl *Relay) renderOwner(w http.ResponseWriter, r *http.Request, status int, mut func(*OwnerPage)) {
-	p, err := rl.ownerPage(r, mut)
+func (rl *Relay) renderOwner(w http.ResponseWriter, r *http.Request, page string, status int, mut func(*OwnerPage)) {
+	p, err := rl.ownerPage(r, page, mut)
 	if err == nil {
-		err = rl.ts.RenderPage(w, PageOwner, status, p)
+		err = rl.ts.RenderPage(w, page, status, p)
 	}
 	if err != nil {
 		rl.logger.Error(LogMsgInternalError, LogFieldError, err)
@@ -212,8 +247,15 @@ func (rl *Relay) renderOwner(w http.ResponseWriter, r *http.Request, status int,
 	}
 }
 
-func (rl *Relay) handleOwnerPage(w http.ResponseWriter, r *http.Request) {
-	rl.renderOwner(w, r, http.StatusOK, nil)
+func (rl *Relay) ownerPageHandler(page string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { rl.renderOwner(w, r, page, http.StatusOK, nil) }
+}
+
+func appVersion() string {
+	if info, err := version.Get(); err == nil && info.Project.Version != "" {
+		return info.Project.Version
+	}
+	return VersionUnknown
 }
 
 // --- uploads ---
@@ -560,7 +602,7 @@ func (rl *Relay) handleLinkCreate(w http.ResponseWriter, r *http.Request) {
 	owner := ownerEmail(r)
 	link, batch, token, err := BuildLink(p, rl.now().UTC(), owner, rc.MaxUploadBytes, func(n string) bool { _, ok := rc.AgentByName(n); return ok })
 	if err != nil {
-		rl.renderOwner(w, r, http.StatusBadRequest, func(pg *OwnerPage) { pg.Error = err.Error() })
+		rl.renderOwner(w, r, PageLinks, http.StatusBadRequest, func(pg *OwnerPage) { pg.Error = err.Error() })
 		return
 	}
 	if err := rl.store.CreateLink(*link, *batch); err != nil {
@@ -570,7 +612,7 @@ func (rl *Relay) handleLinkCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLinkCreate, Actor: owner, Target: link.Target, LinkID: link.ID, Path: link.Root + "/" + link.Subdir, Success: true})
 	url := rc.PublicURL + RouteSharePrefix + token
-	rl.renderOwner(w, r, http.StatusOK, func(pg *OwnerPage) { pg.NewLinkURL = url })
+	rl.renderOwner(w, r, PageLinks, http.StatusOK, func(pg *OwnerPage) { pg.NewLinkURL = url })
 }
 
 func (rl *Relay) handleLinkRevoke(w http.ResponseWriter, r *http.Request) {
@@ -584,5 +626,5 @@ func (rl *Relay) handleLinkRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rl.audit.Log(AuditEntry{ClientIP: clientIP(r), Action: AuditActionLinkRevoke, Actor: ownerEmail(r), LinkID: id, Success: true})
-	http.Redirect(w, r, RouteRoot, http.StatusSeeOther)
+	http.Redirect(w, r, RouteLinksPage, http.StatusSeeOther)
 }

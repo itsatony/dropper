@@ -327,7 +327,8 @@ func TestE2E_ForeignFileBlocksDelete(t *testing.T) {
 	assert.Contains(t, rows[len(rows)-1][2], AckStatusForeignContent)
 	assert.FileExists(t, filepath.Join(ag.CodeRoot, b.Subdir, "mine.txt"), "nothing is deleted when foreign content exists")
 	assert.FileExists(t, foreign)
-	assert.Contains(t, e.auditText(), AuditActionDeleteRefused)
+	// the relay writes the audit line after it has stored the command status
+	eventually(t, func() bool { return strings.Contains(e.auditText(), AuditActionDeleteRefused) }, "refusal audited")
 }
 
 func (e *testEnv) auditText() string {
@@ -657,11 +658,12 @@ func TestOwnerPageListsLinksAndBatches(t *testing.T) {
 	_, _ = e.createLink(map[string]string{"kind": "files", "machine": testAgentA, "root": RootKeyTmp, "subdir": "listed", "label": "<b>x</b>", "max_file_mib": "1", "max_files": "2", "expiry_days": "2"})
 	_, ur := e.ownerUpload(testAgentB, RootKeyCode, []uploadFile{{"p.txt", []byte("p")}})
 	_, page := e.get(RouteRoot, true)
-	assert.Contains(t, page, "listed")
 	assert.Contains(t, page, ur.Subdir)
+	assert.Contains(t, page, "Delete")
+	_, page = e.get(RouteLinksPage, true)
+	assert.Contains(t, page, "listed")
 	assert.NotContains(t, page, "<b>x</b>", "labels are HTML-escaped")
 	assert.Contains(t, page, "Revoke")
-	assert.Contains(t, page, "Delete")
 }
 
 func shareStatus(t *testing.T, e *testEnv, token string, hdr map[string]string) int {

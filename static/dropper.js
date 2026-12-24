@@ -1,4 +1,4 @@
-// dropper.js - client-side behavior for the owner page and the share pages.
+// dropper.js - client-side behavior for the owner pages and the share pages.
 // Drag and drop, clipboard paste, multi-file upload with progress. No inline script
 // (CSP: script-src 'self'). Names are sent exactly as the browser reports them.
 
@@ -84,7 +84,166 @@
   }
   document.addEventListener("click", onCopyClick);
 
-  function init() {
+  // Forms with data-confirm ask before they are sent.
+  document.addEventListener("submit", function (e) {
+    var q = e.target.getAttribute("data-confirm");
+    if (q && !window.confirm(q)) e.preventDefault();
+  });
+
+  // Controls with data-remember keep their last value in this browser. A remembered machine
+  // that no longer exists is ignored.
+  var STORE_PREFIX = "dropper.";
+  function recall(key) { try { return window.localStorage.getItem(STORE_PREFIX + key); } catch (e) { return null; } }
+  function remember(key, v) { try { window.localStorage.setItem(STORE_PREFIX + key, v); } catch (e) { /* storage off */ } }
+
+  function initRemember() {
+    document.querySelectorAll("[data-remember]").forEach(function (el) {
+      var key = el.getAttribute("data-remember");
+      var v = recall(key);
+      if (v !== null) {
+        if (el.type === "radio") el.checked = el.value === v;
+        else if (el.tagName !== "SELECT" || Array.prototype.some.call(el.options, function (o) { return o.value === v; })) el.value = v;
+      }
+      el.addEventListener("change", function () {
+        if (el.type !== "radio" || el.checked) remember(key, el.value);
+      });
+    });
+  }
+
+  // --- serve page ---
+
+  var MSG_EMPTY_CHOICE = "Drag files or a folder here";
+  var MSG_FOLDER_UNREADABLE = "This folder could not be read";
+  var POLL_MS = 3000;
+
+  // A chosen item is {path, file}; path keeps the folder structure.
+  function fromInput(input) {
+    return Array.prototype.map.call(input.files, function (f) { return { path: f.webkitRelativePath || f.name, file: f }; });
+  }
+
+  function readEntry(entry, prefix) {
+    return new Promise(function (resolve, reject) {
+      if (entry.isFile) {
+        entry.file(function (f) { resolve([{ path: prefix + f.name, file: f }]); }, reject);
+        return;
+      }
+      var reader = entry.createReader();
+      var children = [];
+      (function next() { // readEntries returns the children in chunks until it is empty
+        reader.readEntries(function (batch) {
+          if (batch.length) { children = children.concat(Array.prototype.slice.call(batch)); next(); return; }
+          Promise.all(children.map(function (c) { return readEntry(c, prefix + entry.name + "/"); }))
+            .then(function (lists) { resolve([].concat.apply([], lists)); }, reject);
+        }, reject);
+      })();
+    });
+  }
+
+  function fromDrop(dt) {
+    var entries = Array.prototype.map.call(dt.items || [], function (i) { return i.webkitGetAsEntry ? i.webkitGetAsEntry() : null; }).filter(Boolean);
+    if (!entries.length) return Promise.resolve(Array.prototype.map.call(dt.files, function (f) { return { path: f.name, file: f }; }));
+    return Promise.all(entries.map(function (e) { return readEntry(e, ""); })).then(function (l) { return [].concat.apply([], l); });
+  }
+
+  function parseJSON(xhr) { try { return JSON.parse(xhr.responseText); } catch (e) { return {}; } }
+
+  function post(url, body, onprogress) {
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.setRequestHeader("Accept", "application/json");
+      if (onprogress) xhr.upload.onprogress = function (e) { if (e.lengthComputable) onprogress(e.loaded / e.total); };
+      xhr.onload = function () {
+        var b = parseJSON(xhr);
+        if (xhr.status === 200) resolve(b); else reject(new Error(b.message || ("Failed (" + xhr.status + ")")));
+      };
+      xhr.onerror = function () { reject(new Error(MSG_NETWORK)); };
+      xhr.send(body);
+    });
+  }
+
+  function sendContent(url, items) {
+    var bar = document.getElementById("serve-progress");
+    var fill = document.getElementById("serve-progress-fill");
+    var fd = new FormData();
+    items.forEach(function (it) { fd.append("path", it.path); fd.append(FIELD_FILES, it.file, "f"); });
+    bar.hidden = false;
+    return post(url, fd, function (p) { fill.style.width = Math.round(p * 100) + "%"; }).then(function (b) {
+      bar.hidden = true;
+      return b;
+    }, function (err) { bar.hidden = true; throw err; });
+  }
+
+  function finished(b) {
+    if (b.skipped && b.skipped.length) window.alert("Never served, left out:\n" + b.skipped.join("\n"));
+    window.location.assign("/serve");
+  }
+
+  function initServe() {
+    var form = document.getElementById("serve-form");
+    if (!form) return;
+    var zone = document.getElementById("serve-zone");
+    var label = document.getElementById("serve-chosen");
+    var button = form.querySelector("button[type=submit]");
+    var chosen = [];
+    var createdID = ""; // set when creating worked but the upload failed: retry fills the same item
+
+    function value(name) { var el = form.querySelector("[name=" + name + "]:checked"); return el ? el.value : ""; }
+    function sync() {
+      form.querySelectorAll("[data-show]").forEach(function (el) {
+        var c = el.getAttribute("data-show").split("=");
+        el.hidden = value(c[0]) !== c[1];
+      });
+    }
+    function choose(items) {
+      chosen = items;
+      label.textContent = items.length ? (items.length === 1 ? items[0].path : items.length + " files chosen") : MSG_EMPTY_CHOICE;
+    }
+    form.addEventListener("change", sync);
+    sync();
+    ["serve-files", "serve-folder"].forEach(function (id) {
+      var input = document.getElementById(id);
+      input.addEventListener("change", function () { choose(fromInput(input)); });
+    });
+    zone.addEventListener("dragover", function (e) { e.preventDefault(); zone.classList.add("drag-over"); });
+    zone.addEventListener("dragleave", function () { zone.classList.remove("drag-over"); });
+    zone.addEventListener("drop", function (e) {
+      e.preventDefault();
+      zone.classList.remove("drag-over");
+      fromDrop(e.dataTransfer).then(choose, function () { showToast(MSG_FOLDER_UNREADABLE, "error"); });
+    });
+
+    form.addEventListener("submit", function (e) {
+      if (value("source") !== "upload") return; // a machine path is an ordinary form post
+      e.preventDefault();
+      if (!chosen.length) { showToast(MSG_NO_FILES, "error"); return; }
+      button.disabled = true;
+      var create = createdID ? post("/serve/" + createdID + "/update", new URLSearchParams(new FormData(form))) : post("/serve", new URLSearchParams(new FormData(form)));
+      create.then(function (b) {
+        createdID = b.id;
+        return sendContent("/serve/" + b.id + "/files", chosen);
+      }).then(finished).catch(function (err) {
+        button.disabled = false;
+        showToast(err.message, "error");
+      });
+    });
+
+    document.querySelectorAll(".serve-replace").forEach(function (input) {
+      input.addEventListener("change", function () {
+        if (!input.files.length) return;
+        sendContent(input.getAttribute("data-url"), fromInput(input)).then(finished, function (err) { showToast(err.message, "error"); });
+      });
+    });
+
+    // While a machine is still sending, look again - unless the owner is filling in a form.
+    if (document.querySelector("[data-poll]")) {
+      var touched = false;
+      document.addEventListener("input", function () { touched = true; });
+      setInterval(function () { if (!touched && !button.disabled && !chosen.length) window.location.reload(); }, POLL_MS);
+    }
+  }
+
+  function initUpload() {
     var zone = document.getElementById("dropzone");
     if (!zone) return;
     var input = document.getElementById("file-input");
@@ -168,6 +327,8 @@
       });
     }
   }
+
+  function init() { initRemember(); initServe(); initUpload(); }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();

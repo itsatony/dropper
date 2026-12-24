@@ -1,0 +1,25 @@
+{{define "title"}}Logs · dropper{{end}}
+{{define "content"}}{{template "shell-top" .}}
+  <section class="card">
+    <h1>Action log</h1>
+    <nav class="filters" aria-label="Filter">{{$f := .Filter}}{{range .Filters}}<a class="btn btn-small" href="/logs?filter={{.}}"{{if eq . $f}} aria-current="page"{{end}}>{{.}}</a>{{end}}</nav>
+    {{if .Logs}}
+    <table class="table logs">
+      <thead><tr><th>Time (UTC)</th><th>Action</th><th>What</th><th>Size</th><th>Who</th><th>Machine</th></tr></thead>
+      <tbody>
+      {{range .Logs}}
+      <tr>
+        <td data-label="Time">{{.When}}</td>
+        <td data-label="Action"><span class="tag{{if not .Success}} tag-bad{{end}}">{{.Action}}</span></td>
+        <td data-label="What">{{.Path}}{{if .Error}} <span class="err">{{.Error}}</span>{{end}}{{if .Ref}}<br><small>{{.Ref}}</small>{{end}}</td>
+        <td data-label="Size">{{with .FileSize}}{{formatSizePtr .}}{{end}}</td>
+        <td data-label="Who">{{if .Actor}}{{.Actor}}{{else}}anonymous{{end}}{{if .ClientIP}}<br><small>{{.ClientIP}}</small>{{end}}</td>
+        <td data-label="Machine">{{.Target}}</td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+    <p class="hint">The newest 500 matching entries of the current log file.</p>
+    {{else}}<p class="empty">No entries.</p>{{end}}
+  </section>
+{{template "shell-bottom" .}}{{end}}

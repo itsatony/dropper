@@ -44,7 +44,7 @@
 - No private module proxy configuration required
 - Version management uses the public `itsatony/go-version` library
 
-## ADR-004: HTMX Over SPA Framework
+## ADR-004: HTMX Over SPA Framework (htmx removed in 1.3.0; still server-rendered, no SPA)
 
 **Date:** 2026-03-30
 **Status:** Accepted
@@ -154,3 +154,18 @@
 **Operator intent:** `--operator` is required for `create` and `revoke`, and stdin must be a terminal unless `--yes` is given. This stops an accidental pipe or cron job from minting links, and makes every use deliberate in shell history. `--operator`/`--yes` is an intent guard, NOT a security boundary: anyone who can `podman exec` into the container already has full write access to the database, config and secrets; host-level access is the boundary. The creator is recorded as `operator-cli` with the container-side OS user/uid and a self-asserted `--as` (the user can type anything; `os_user`/`uid` are the container-side user, normally `dropper`/10001, not the human); the owner sub is never used.
 
 **Consequences:** operator-created links show on the owner page's link list (Revoke works), but their batches do not appear in "recent batches" (that list is filtered by creator); they are not deletable from the owner UI, only revocable.
+
+## ADR-011: Serving Websites and Files
+
+**Date:** 2026-12-24
+**Status:** Accepted
+
+**Context:** The owner wants to publish a folder or file, from a browser or from any connected machine, under a chosen subdomain, for a limited time.
+
+**Decision:**
+- Content is copied to the relay and served from there, so a page stays up when the source machine is off. It is plaintext on the relay: a web server must be able to read what it serves. This is an exception to ADR-008, limited to what the owner chooses to serve.
+- For a path on a machine the relay sends a `fetch` command and the agent streams a tar back. The relay is not trusted with the choice: the agent reads only below its own `serve_roots` (unset = nothing), resolves symlinks first, and applies a never-serve list. A compromised relay could therefore read non-secret files below `serve_roots`, which it could not do before 1.3.0. Keep that list short.
+- Each website has its own host. The host dispatcher runs before the app router, so login, owner and agent routes do not exist there. A private website is opened through a 60 s signed ticket that is exchanged for a cookie on that host.
+- Websites are same-site with the app, so SameSite=Strict does not stop a served page from sending the owner's cookie to the app. The Origin check (ADR-006) does, which makes it load-bearing: every state change must stay a POST.
+
+**Consequences:** `served` rows keep the download token in plaintext so the link can be shown again (unlike `/s/` tokens); the content sits next to it anyway. Subdomain names become public through certificate transparency when certificates are issued per name.

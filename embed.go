@@ -8,7 +8,7 @@ import "embed"
 //go:embed versions.yaml
 var VersionsYAML []byte
 
-// StaticFS contains the embedded static assets (CSS, JS, HTMX).
+// StaticFS contains the embedded static assets (CSS, JS).
 //
 //go:embed static/*
 var StaticFS embed.FS

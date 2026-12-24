@@ -95,11 +95,11 @@ func OpenStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("%s: %w", ErrMsgStoreOpen, err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(SQLSchema); err != nil {
+	if _, err := db.Exec(SQLSchema + SQLSchemaServed); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("%s: %w", ErrMsgStoreOpen, err)
 	}
-	if err := migrateFilePaths(db); err != nil {
+	if err := migrateColumns(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("%s: %w", ErrMsgStoreOpen, err)
 	}
@@ -121,20 +121,27 @@ func OpenStoreReadOnly(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-// migrateFilePaths adds the written_path / local_path columns to a database created
-// before 1.1.0 (CREATE TABLE IF NOT EXISTS leaves an older files table untouched).
-func migrateFilePaths(db *sql.DB) error {
+// migrateColumns adds columns that newer versions need to an existing database
+// (CREATE TABLE IF NOT EXISTS leaves an older table untouched).
+func migrateColumns(db *sql.DB) error {
 	var n int
 	if err := db.QueryRow(SQLMigrateFilesPathsCheck).Scan(&n); err != nil {
 		return err
 	}
-	if n > 0 {
-		return nil
-	}
-	for _, q := range []string{SQLMigrateFilesWritten, SQLMigrateFilesLocal} {
-		if _, err := db.Exec(q); err != nil {
-			return err
+	if n == 0 {
+		for _, q := range []string{SQLMigrateFilesWritten, SQLMigrateFilesLocal} {
+			if _, err := db.Exec(q); err != nil {
+				return err
+			}
 		}
+	}
+	// 1.3.0: batches the owner removed from the list
+	if err := db.QueryRow(SQLMigrateBatchHiddenCheck).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		_, err := db.Exec(SQLMigrateBatchHidden)
+		return err
 	}
 	return nil
 }
@@ -295,6 +302,7 @@ type BatchView struct {
 	Spooled   int
 	LastAt    time.Time
 	Deletable bool
+	Removable bool
 	Items     []FileView
 }
 
@@ -308,17 +316,18 @@ type FileView struct {
 	Delivered bool
 }
 
-// RecentBatches lists a creator's batches with activity at or after since.
+// RecentBatches lists a creator's batches with activity at or after since. The folder of a
+// share link appears only while it holds files.
 func (s *Store) RecentBatches(creator string, since time.Time) ([]BatchView, error) {
 	rows, err := s.db.Query(`SELECT b.id,b.target,b.root,b.subdir,b.kind,b.created_at,b.creator,b.link_id,b.state,
 		COUNT(f.id), COALESCE(SUM(CASE WHEN f.status!=? THEN f.size END),0),
 		COALESCE(SUM(f.status=?),0), COALESCE(SUM(f.status=?),0), COALESCE(SUM(f.status=?),0),
 		COALESCE(MAX(f.created_at), b.created_at)
 		FROM batches b LEFT JOIN files f ON f.batch_id=b.id AND f.status!=?
-		WHERE b.creator=? GROUP BY b.id
-		HAVING COALESCE(MAX(f.created_at), b.created_at) >= ?
+		WHERE b.creator=? AND b.hidden=0 GROUP BY b.id
+		HAVING COALESCE(MAX(f.created_at), b.created_at) >= ? AND (b.kind=? OR COUNT(f.id)>0)
 		ORDER BY 15 DESC`,
-		FileStatusDeleted, FileStatusDelivered, FileStatusFailed, FileStatusSpooled, FileStatusDeleted, creator, ts(since))
+		FileStatusDeleted, FileStatusDelivered, FileStatusFailed, FileStatusSpooled, FileStatusDeleted, creator, ts(since), BatchKindOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -334,6 +343,7 @@ func (s *Store) RecentBatches(creator string, since time.Time) ([]BatchView, err
 		v.CreatedAt = time.Unix(created, 0).UTC()
 		v.LastAt = time.Unix(last, 0).UTC()
 		v.Deletable = v.State == BatchStateActive && v.Files > 0
+		v.Removable = !v.Deletable && v.Delivered+v.Spooled == 0
 		out = append(out, v)
 	}
 	if err := rows.Err(); err != nil {

@@ -30,6 +30,11 @@ relay:
   metrics_listen: "127.0.0.1:9310"
   cookie_secure: true                     # keep true; false only for plain-http local development
 
+  # Websites and file shares ("Serve"). A website is served at https://<name>.<serve_domain>/ ;
+  # default: the host of public_url. DNS needs *.<serve_domain>, TLS see README "Serving".
+  # serve_domain: "drop.example.com"
+  max_serve_bytes: 21474836480            # storage for all served content (20 GiB)
+
   # Public age recipient for TEXT drops. Its private identity lives only in the owner's
   # vault (never on the relay, never on an agent).
   text_recipient: "age1..."               # DROPPER_RELAY_TEXT_RECIPIENT

@@ -5,7 +5,8 @@ import (
 	"time"
 )
 
-// All constants of dropper live in this file. No magic literals elsewhere.
+// All constants of dropper live in this file and, for the serve feature, in
+// dropper.serve.constants.go. No magic literals elsewhere.
 
 // --- Service identity ---
 
@@ -373,6 +374,7 @@ const (
 	LogFieldAgent    = "agent"
 	LogFieldBatch    = "batch"
 	LogFieldFileID   = "file_id"
+	LogFieldPath     = "path"
 	LogFieldCommand  = "command"
 
 	LogMsgStarting          = "starting dropper"
@@ -398,6 +400,7 @@ const (
 	LogMsgAgentWritten      = "agent wrote file"
 	LogMsgAgentDeleted      = "agent deleted batch"
 	LogMsgAgentBackoff      = "agent backing off"
+	LogMsgAgentServed       = "agent served a local path"
 	LogMsgUploadRejected    = "upload file rejected"
 	LogMsgInternalError     = "internal error"
 	LogMsgManifestCorrupt   = "manifest line skipped"

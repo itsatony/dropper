@@ -148,6 +148,9 @@ func (a *Agent) handle(ctx context.Context, c WorkCommand) {
 	case CmdKindDelete:
 		res = a.writer.Delete(c)
 		a.logger.Info(LogMsgAgentDeleted, LogFieldBatch, c.BatchID, LogFieldStatus, res.Status)
+	case CmdKindFetch:
+		res = a.fetch(ctx, c)
+		a.logger.Info(LogMsgAgentServed, LogFieldCommand, c.ID, LogFieldPath, c.Path, LogFieldStatus, res.Status)
 	default:
 		res = &AckResult{Status: AckStatusRejected, Detail: ErrMsgAgentBadCommand}
 	}

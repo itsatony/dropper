@@ -59,7 +59,7 @@ unset token
 
 if [ ! -f "$CONF_FILE" ]; then
   # written with printf from validated values (no sed substitution of untrusted text)
-  printf 'agent:\n  relay_url: "%s"\n  agent_name: "%s"\n  token_file: "~/.config/dropper/agent.token"\n  identity_file: "~/.config/dropper/agent.key"\n  allowed_roots:\n    code: "~/code/uploads"\n    tmp: "/tmp/uploads"\n  logging:\n    level: "info"\n    format: "json"\n    output: "stdout"\n' "$relay" "$name" > "$CONF_FILE"
+  printf 'agent:\n  relay_url: "%s"\n  agent_name: "%s"\n  token_file: "~/.config/dropper/agent.token"\n  identity_file: "~/.config/dropper/agent.key"\n  allowed_roots:\n    code: "~/code/uploads"\n    tmp: "/tmp/uploads"\n  serve_roots: ["~/code"]\n  logging:\n    level: "info"\n    format: "json"\n    output: "stdout"\n' "$relay" "$name" > "$CONF_FILE"
   chmod 600 "$CONF_FILE"
 fi
 

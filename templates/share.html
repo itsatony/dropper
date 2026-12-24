@@ -1,5 +1,5 @@
 {{define "content"}}
-<main class="main-content share">
+<main class="main share">
   <section class="card">
     <h1>{{if .Label}}{{.Label}}{{else}}Send to the owner{{end}}</h1>
     {{if .Message}}<p class="banner banner-ok" role="status">{{.Message}}</p>{{end}}
@@ -8,9 +8,9 @@
     <p class="hint">Up to {{.Remaining}} more file(s), at most {{formatSize .MaxFileBytes}} each{{if .MaxTotalBytes}}, {{formatSize .MaxTotalBytes}} in total{{end}}. Link valid until {{formatTime .ExpiresAt}}.</p>
     <form method="POST" action="{{.Action}}" enctype="multipart/form-data" id="share-form">
       <div class="dropzone" id="dropzone" data-upload-url="{{.Action}}" data-share="1">
-        <p class="dropzone-text">Drag files here or choose files</p>
-        <input type="file" id="file-input" name="files" multiple class="dropzone-input" aria-label="Choose files to upload">
-        <div class="upload-progress" id="upload-progress" hidden><div class="upload-progress-fill" id="upload-progress-fill"></div></div>
+        <p>Drag files here or choose files</p>
+        <input type="file" id="file-input" name="files" multiple class="file-plain" aria-label="Choose files to upload">
+        <div class="progress" id="upload-progress" hidden><div id="upload-progress-fill"></div></div>
         <ul id="upload-results" class="results"></ul>
       </div>
       <button type="submit" class="btn btn-primary" id="share-submit">Send</button>

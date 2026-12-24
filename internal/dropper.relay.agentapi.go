@@ -67,8 +67,9 @@ func (rl *Relay) agentAuthFailed(w http.ResponseWriter, r *http.Request) {
 	RespondError(w, http.StatusUnauthorized, ErrCodeUnauthorized, ErrMsgAgentTokenInvalid)
 }
 
-// WorkCommand is one command in the long-poll response. The agent never receives a
-// path: only the batch id, the root KEY, the subdir name and the file name.
+// WorkCommand is one command in the long-poll response. For writes the agent never receives
+// a path: only the batch id, the root KEY, the subdir name and the file name. A fetch command
+// carries the path the owner typed; the agent checks it against its own serve_roots.
 type WorkCommand struct {
 	ID              string `json:"id"`
 	Kind            string `json:"kind"`
@@ -79,6 +80,7 @@ type WorkCommand struct {
 	Name            string `json:"name,omitempty"`
 	Size            int64  `json:"size,omitempty"`
 	SHA256          string `json:"sha256,omitempty"`
+	Path            string `json:"path,omitempty"`
 }
 
 // WorkResponse is the body of GET /agent/v1/work.
@@ -118,13 +120,22 @@ func (rl *Relay) handleAgentWork(w http.ResponseWriter, r *http.Request) {
 			RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
 			return
 		}
-		if len(items) > 0 || wait == 0 {
-			resp := WorkResponse{Commands: make([]WorkCommand, 0, len(items))}
+		fetches, err := rl.store.PendingFetches(agent)
+		if err != nil {
+			rl.logger.Error(LogMsgAgentWorkFailed, LogFieldError, err)
+			RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
+			return
+		}
+		if len(items)+len(fetches) > 0 || wait == 0 {
+			resp := WorkResponse{Commands: make([]WorkCommand, 0, len(items)+len(fetches))}
 			for _, it := range items {
 				resp.Commands = append(resp.Commands, WorkCommand{
 					ID: it.ID, Kind: it.Kind, BatchID: it.BatchID, Root: it.Root, Subdir: it.Subdir,
 					ExclusiveSubdir: it.BatchKind == BatchKindOwner, Name: it.Name, Size: it.Size, SHA256: it.SHA256,
 				})
+			}
+			for _, f := range fetches {
+				resp.Commands = append(resp.Commands, WorkCommand{ID: f.FetchID, Kind: CmdKindFetch, Path: f.SourcePath})
 			}
 			RespondOK(w, resp)
 			return
@@ -175,6 +186,9 @@ func (rl *Relay) handleAgentAck(w http.ResponseWriter, r *http.Request) {
 	var ack AckRequest
 	if err := json.NewDecoder(r.Body).Decode(&ack); err != nil || ack.Status == "" {
 		RespondError(w, http.StatusBadRequest, ErrCodeBadRequest, ErrMsgAckInvalid)
+		return
+	}
+	if rl.ackFetch(w, r, chi.URLParam(r, URLParamID), ack) {
 		return
 	}
 	it, err := rl.store.GetWork(agent, chi.URLParam(r, URLParamID))
