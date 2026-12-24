@@ -1,0 +1,24 @@
+{{define "shell-top"}}
+<header class="topbar">
+  <a class="brand" href="/"><img src="/static/favicon.svg" alt="" width="28" height="28"><span>dropper</span></a>
+  <span class="version" title="dropper version">v{{.Version}}</span>
+  <span class="spacer"></span>
+  <span class="owner-email">{{.Owner}}</span>
+  <form method="POST" action="/logout"><button type="submit" class="btn btn-small">Log out</button></form>
+</header>
+<div class="app">
+<nav class="rail" aria-label="Main">
+  <a href="/"{{if eq .Nav "owner"}} aria-current="page"{{end}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg><span>Upload</span></a>
+  <a href="/links"{{if eq .Nav "links"}} aria-current="page"{{end}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.700 5.700l1-1"/></svg><span>Share links</span></a>
+  <a href="/serve"{{if eq .Nav "serve"}} aria-current="page"{{end}}><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg><span>Serve</span></a>
+  <a href="/logs"{{if eq .Nav "logs"}} aria-current="page"{{end}}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"/></svg><span>Logs</span></a>
+</nav>
+<main class="main">
+  {{if .Error}}<p class="banner banner-error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Banner}}<p class="banner banner-ok" role="status">{{.Banner}}</p>{{end}}
+  {{if .SpoolWarn}}<p class="banner banner-error" role="alert">{{.SpoolWarn}}</p>{{end}}
+{{end}}
+{{define "shell-bottom"}}
+</main>
+</div>
+{{end}}

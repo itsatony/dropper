@@ -1,0 +1,85 @@
+{{define "title"}}Serve · dropper{{end}}
+{{define "expiry"}}
+  <option value="1">1 hour</option><option value="24"{{if .}} selected{{end}}>24 hours</option><option value="72">3 days</option>
+  <option value="168">7 days</option><option value="720">30 days</option><option value="0">never</option>
+{{end}}
+{{define "content"}}{{template "shell-top" .}}
+  <section class="card">
+    <h1>Serve a webpage or files</h1>
+    <form method="POST" action="/serve" id="serve-form" class="fields">
+      <fieldset class="wide segments"><legend>Show as</legend>
+        <label><input type="radio" name="as" value="web" checked data-remember="serve-as"> Webpage</label>
+        <label><input type="radio" name="as" value="files" data-remember="serve-as"> Files to download</label>
+      </fieldset>
+      <fieldset class="wide segments"><legend>Take it from</legend>
+        <label><input type="radio" name="source" value="upload" checked data-remember="serve-source"> This device</label>
+        <label><input type="radio" name="source" value="machine" data-remember="serve-source"> A connected machine</label>
+      </fieldset>
+      <div class="wide dropzone" id="serve-zone" data-show="source=upload">
+        <p id="serve-chosen">Drag files or a folder here</p>
+        <label class="btn">Choose files<input type="file" id="serve-files" multiple class="sr-only"></label>
+        <label class="btn">Choose folder<input type="file" id="serve-folder" webkitdirectory class="sr-only"></label>
+      </div>
+      <label data-show="source=machine">Machine
+        <select name="machine" data-remember="serve-machine">{{range .Agents}}<option value="{{.Name}}">{{if .Label}}{{.Label}}{{else}}{{.Name}}{{end}} - {{if .Online}}online{{else}}offline{{end}}</option>{{end}}</select>
+      </label>
+      <label class="grow" data-show="source=machine">Path to a file or folder <input name="path" maxlength="1024" placeholder="~/code/myproject/dist" autocapitalize="off" spellcheck="false" data-remember="serve-path"></label>
+      <label class="grow" data-show="as=web">Subdomain
+        <span class="affix"><input name="slug" maxlength="63" placeholder="random if empty" pattern="[A-Za-z0-9]([A-Za-z0-9\-]*[A-Za-z0-9])?" title="letters, digits and inner hyphens" autocapitalize="off" spellcheck="false"><span>.{{.ServeDomain}}</span></span>
+      </label>
+      <label class="grow">Title <input name="title" maxlength="200" placeholder="optional"></label>
+      <label>Expires after <select name="expiry_hours">{{template "expiry" true}}</select></label>
+      <label class="check"><input type="checkbox" name="public" value="1"> Public: anyone with the link</label>
+      <label class="check"><input type="checkbox" name="zip" value="1" checked> Offer zip download</label>
+      <div class="wide">
+        <button type="submit" class="btn btn-primary">Serve it</button>
+        <div class="progress" id="serve-progress" hidden><div id="serve-progress-fill"></div></div>
+      </div>
+    </form>
+    <p class="hint">Keys, credentials, .env files and .git folders are never served, even inside a chosen folder. Served content is stored readable on the relay until it is stopped or expires.</p>
+  </section>
+
+  <section class="card">
+    <h2>Being served</h2>
+    {{range .Served}}
+    <article class="item{{if not .Live}} ended{{end}}"{{if .Fetching}} data-poll{{end}}>
+      <div class="item-head">
+        <strong>{{.Name}}</strong>
+        <span class="tag">{{if .Web}}webpage{{else}}files{{end}}</span>
+        {{if .Live}}<span class="tag{{if .Public}} tag-hot{{end}}">{{if .Public}}public{{else}}private{{end}}</span>{{end}}
+        {{if .Fetching}}<span class="tag">fetching from {{.Agent}}</span>{{else if ne .Status "ready"}}<span class="tag{{if eq .Status "failed"}} tag-bad{{end}}">{{if eq .Status "pending"}}waiting for files{{else}}{{.Status}}{{end}}</span>{{end}}
+      </div>
+      {{if .Detail}}<p class="err">{{.Detail}}</p>{{end}}
+      {{if .Ready}}<p><a href="/serve/{{.ID}}/open" target="_blank" rel="noopener">{{.Link}}</a></p>{{end}}
+      <p class="hint">{{.Files}} files, {{formatSize .Bytes}} · {{if .Web}}{{.Views}} views · {{end}}{{.Downloads}} downloads · {{if .ExpiresIn}}expires in {{.ExpiresIn}}{{else if .Live}}never expires{{else}}created {{formatTime .CreatedAt}}{{end}}{{if .SourcePath}} · {{.Agent}}:{{.SourcePath}}{{end}}</p>
+      <div class="item-actions">
+        {{if .Ready}}
+        <button type="button" class="btn btn-small copy-path" data-path="{{.Link}}">Copy link</button>
+        {{if .Web}}{{if .Zip}}<button type="button" class="btn btn-small copy-path" data-path="{{.DownloadURL}}">Copy download link</button>{{end}}{{end}}
+        {{if .Zip}}<a class="btn btn-small" href="{{.DownloadURL}}/zip">Zip</a>{{end}}
+        {{end}}
+        {{if .Live}}
+        {{if eq .Source "machine"}}<form method="POST" action="/serve/{{.ID}}/refresh"><button type="submit" class="btn btn-small">Refresh from {{.Agent}}</button></form>
+        {{else}}<label class="btn btn-small">Replace files<input type="file" multiple class="sr-only serve-replace" data-url="/serve/{{.ID}}/files"></label>
+        <label class="btn btn-small">Replace folder<input type="file" webkitdirectory class="sr-only serve-replace" data-url="/serve/{{.ID}}/files"></label>{{end}}
+        <form method="POST" action="/serve/{{.ID}}/stop" data-confirm="Stop serving {{.Name}} and delete its copy on the relay?"><button type="submit" class="btn btn-small btn-danger">Stop</button></form>
+        {{else}}
+        <form method="POST" action="/serve/{{.ID}}/remove"><button type="submit" class="btn btn-small">Remove from list</button></form>
+        {{end}}
+      </div>
+      {{if .Live}}
+      <details><summary>Edit</summary>
+        <form method="POST" action="/serve/{{.ID}}/update" class="fields">
+          {{if .Web}}<label class="grow">Subdomain <input name="slug" maxlength="63" value="{{.Slug}}" required autocapitalize="off" spellcheck="false"></label>{{end}}
+          <label class="grow">Title <input name="title" maxlength="200" value="{{.Title}}"></label>
+          <label>Expires, from now <select name="expiry_hours"><option value="keep" selected>no change</option>{{template "expiry" false}}</select></label>
+          <label class="check"><input type="checkbox" name="public" value="1"{{if .Public}} checked{{end}}> Public</label>
+          <label class="check"><input type="checkbox" name="zip" value="1"{{if .Zip}} checked{{end}}> Offer zip download</label>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </form>
+      </details>
+      {{end}}
+    </article>
+    {{else}}<p class="empty">Nothing served yet.</p>{{end}}
+  </section>
+{{template "shell-bottom" .}}{{end}}

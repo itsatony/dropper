@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-24
+
+### Added
+- **Serve**: host a webpage at `https://<name>.<serve_domain>/` (freely chosen or random subdomain) or files at `/d/<token>`. Content comes from the browser (files or a folder, drag and drop) or from a connected machine by entering a path. Create, edit, replace/refresh, stop, remove; expiry 24 h by default (1 h to 30 d, or never); private (owner only) unless made public; view and download counters; copy-link buttons; optional zip download
+- Agent `serve_roots`: folders a machine agrees to serve from. Off when unset, so an updated agent reads nothing until its config says so
+- Logs page: the action log (uploads, downloads, shares, revokes, deletes, sign-ins) with filters, owner only
+- "Remove from list" for revoked/ended links, deleted uploads and stopped/expired served items. The audit log keeps its lines
+- Left navigation (a bottom bar on phones), dropper version in the top bar, favicon and vAudience colours
+- `GET /internal/tls-ask?domain=` for Caddy on-demand TLS: 200 only for live website names
+
+### Changed
+- The upload machine and folder are remembered in the browser
+- The empty folder of an unused share link no longer appears under recent uploads
+
+### Fixed
+- After a delete or revoke the upload zone stopped working until a reload (htmx swapped the page without re-binding it). htmx is removed; the forms are plain forms
+
+### Security
+- Served content is stored in plaintext on the relay (ADR-011); uploads to machines stay encrypted in the spool
+- `.env`, key files, credential files, `.git` and similar are never served: refused by the agent and again by the relay. Symlinks are not followed inside a folder and a path must resolve inside `serve_roots`
+- Uploaded files on the app host are always attachments with a sandbox CSP; websites run on their own host, where no app route exists and the owner session is not sent
+
 ## [1.2.1] - 2026-12-09
 
 ### Fixed

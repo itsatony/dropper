@@ -37,6 +37,8 @@ type Relay struct {
 	authRL        *RateLimiter
 	agentRL       *RateLimiter
 	router        *chi.Mux
+	siteRouter    *chi.Mux
+	serveInflight atomic.Int64
 	srv           *http.Server
 	now           func() time.Time
 	workTick      time.Duration
@@ -119,14 +121,19 @@ func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts
 	if rl.oidc == nil {
 		rl.oidc = NewOIDCAuth(rc.OIDC, nil)
 	}
+	if err := ensureDir(rl.sitesDir()); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	rl.sweepOrphanSpool()
+	rl.sweepOrphanContent()
 	if err := rl.buildRouter(staticFS); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
 	rl.srv = &http.Server{
 		Addr:              net.JoinHostPort(rc.ListenAddr, strconv.Itoa(rc.ListenPort)),
-		Handler:           rl.router,
+		Handler:           rl.Router(),
 		ReadHeaderTimeout: DefaultReadHeaderTimeout,
 		IdleTimeout:       DefaultIdleTimeout,
 	}
@@ -135,6 +142,16 @@ func NewRelay(cfg *Config, logger *slog.Logger, staticFS, templateFS fs.FS, opts
 }
 
 func (rl *Relay) buildRouter(staticFS fs.FS) error {
+	site := chi.NewRouter()
+	site.Use(rl.readDeadlines)
+	site.Use(chiMiddleware.Recoverer)
+	site.Use(trustedRealIP(rl.cfg.Relay.trustedNets))
+	site.Use(MetricsMiddleware)
+	site.Use(siteHeaders)
+	site.Use(requestLoggingMiddleware(nil, rl.logger))
+	site.HandleFunc(RouteSiteAll, rl.handleSite)
+	rl.siteRouter = site
+
 	r := chi.NewRouter()
 	r.Use(rl.readDeadlines)
 	r.Use(chiMiddleware.Recoverer)
@@ -147,6 +164,8 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 
 	r.Get(RouteHealthz, rl.handleHealthz)
 	r.Handle(RouteVersion, version.Handler())
+	r.Get(RouteTLSAsk, rl.handleTLSAsk)
+	r.Get(RouteFavicon, rl.handleFavicon)
 	if staticFS != nil {
 		sub, err := fs.Sub(staticFS, StaticFSPrefix)
 		if err != nil {
@@ -162,13 +181,32 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 	// Owner routes (session cookie).
 	r.Group(func(r chi.Router) {
 		r.Use(rl.ownerAuth)
-		r.Get(RouteRoot, rl.handleOwnerPage)
+		r.Get(RouteRoot, rl.ownerPageHandler(PageOwner))
 		r.Post(RouteLogout, rl.handleLogout)
 		r.Post(RouteUploads, rl.handleOwnerUpload)
 		r.Post(RouteBatchDelete, rl.handleBatchDelete)
 		r.Post(RouteLinks, rl.handleLinkCreate)
 		r.Post(RouteLinkRevoke, rl.handleLinkRevoke)
+		r.Post(RouteLinkRemove, rl.handleLinkRemove)
+		r.Post(RouteBatchRemove, rl.handleBatchRemove)
+		r.Get(RouteLinksPage, rl.ownerPageHandler(PageLinks))
+		r.Get(RouteLogs, rl.handleLogsPage)
+		r.Get(RouteServe, rl.ownerPageHandler(PageServe))
+		r.Post(RouteServe, rl.handleServeCreate)
+		r.Post(RouteServeFiles, rl.handleServeFiles)
+		r.Post(RouteServeUpdate, rl.handleServeUpdate)
+		r.Post(RouteServeRefresh, rl.handleServeRefresh)
+		r.Post(RouteServeStop, rl.handleServeStop)
+		r.Post(RouteServeRemove, rl.handleServeRemove)
+		r.Get(RouteServeOpen, rl.handleServeOpen)
 	})
+
+	// Download pages (public items for everyone, private ones for the owner).
+	for route, h := range map[string]http.HandlerFunc{RouteDownload: rl.handleDownloadPage,
+		RouteDownloadFile: rl.handleDownloadFile, RouteDownloadZip: rl.handleDownloadZip} {
+		r.Get(route, h)
+		r.Head(route, h)
+	}
 
 	// Share routes (token only, anonymous).
 	r.Get(RouteShare, rl.handleSharePage)
@@ -181,6 +219,7 @@ func (rl *Relay) buildRouter(staticFS fs.FS) error {
 		r.Get(RouteAgentBlob, rl.handleAgentBlob)
 		r.Post(RouteAgentAck, rl.handleAgentAck)
 		r.Post(RouteAgentHeartbeat, rl.handleAgentHeartbeat)
+		r.Post(RouteAgentServe, rl.handleAgentServe)
 	})
 	rl.router = r
 	return nil
@@ -193,8 +232,13 @@ func (rl *Relay) metricsMux() http.Handler {
 	return mux
 }
 
-// Router returns the chi router (for tests).
-func (rl *Relay) Router() http.Handler { return rl.router }
+// Router returns the complete handler: the app plus the website hosts.
+func (rl *Relay) Router() http.Handler { return http.HandlerFunc(rl.dispatch) }
+
+// handleFavicon answers browsers that ask for /favicon.ico without reading the page.
+func (rl *Relay) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/"+FaviconFile, http.StatusFound)
+}
 
 // Store returns the state store (for tests).
 func (rl *Relay) Store() *Store { return rl.store }
@@ -261,6 +305,10 @@ func (rl *Relay) purgeLoop() {
 }
 
 func (rl *Relay) purgeOnce() {
+	rl.expireServed()
+	if err := rl.store.PurgeHidden(); err != nil {
+		rl.logger.Error(LogMsgPurgeFailed, LogFieldError, err)
+	}
 	if err := rl.store.PruneSessions(rl.now()); err != nil {
 		rl.logger.Error(LogMsgPurgeFailed, LogFieldError, err)
 	}
@@ -461,6 +509,13 @@ func (rl *Relay) absoluteUploadDeadline(r *http.Request, maxBody int64) time.Tim
 	return time.Now().Add(total)
 }
 
+// isUploadRequest reports the requests whose body may be large and slow.
+func isUploadRequest(r *http.Request) bool {
+	p := r.URL.Path
+	return r.Method == http.MethodPost && (p == RouteUploads || strings.HasPrefix(p, RouteSharePrefix) || strings.HasPrefix(p, PathAgentServe) ||
+		(strings.HasPrefix(p, RouteServePrefix) && strings.HasSuffix(p, RouteServeFilesTail)))
+}
+
 // readDeadlines bounds how long a client may take to deliver a request. Uploads get a
 // per-read idle deadline plus an absolute ceiling; EVERY other request, including every
 // /agent/v1 request before authentication, gets a fixed deadline. Only an authenticated
@@ -468,14 +523,20 @@ func (rl *Relay) absoluteUploadDeadline(r *http.Request, maxBody int64) time.Tim
 func (rl *Relay) readDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
-		if r.Method == http.MethodPost && (r.URL.Path == RouteUploads || strings.HasPrefix(r.URL.Path, RouteSharePrefix)) {
+		if isUploadRequest(r) {
+			// until the handler reads the body, the fixed deadline applies (e.g. a refused request)
+			_ = rc.SetReadDeadline(time.Now().Add(rl.readTimeout))
 			maxBody := rl.cfg.Relay.MaxBatchBytes
 			if r.ContentLength > maxBody { // the declared size alone is already too large
 				w.Header().Set("Connection", "close")
 				RespondError(w, http.StatusRequestEntityTooLarge, ErrCodeTooLarge, ErrMsgRequestTooLarge)
 				return
 			}
-			r.Body = &idleBody{rc: rc, body: r.Body, idle: rl.uploadIdle, absolute: rl.absoluteUploadDeadline(r, maxBody)}
+			absolute := rl.absoluteUploadDeadline(r, maxBody)
+			if strings.HasPrefix(r.URL.Path, PathAgentServe) {
+				absolute = time.Now().Add(rl.uploadHardMax) // an agent streams a folder without declaring its size
+			}
+			r.Body = &idleBody{rc: rc, body: r.Body, idle: rl.uploadIdle, absolute: absolute}
 		} else {
 			_ = rc.SetReadDeadline(time.Now().Add(rl.readTimeout))
 		}

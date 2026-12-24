@@ -1,0 +1,38 @@
+# Caddy edge for dropper with served websites. Replace drop.example.com.
+#
+# Certificates for the website names, either
+#   a) a wildcard certificate (DNS-01, needs API access to the DNS zone), or
+#   b) on-demand (HTTP-01, no DNS access): one certificate per website, issued on its first
+#      visit. dropper answers the "ask" question, so only live names get one. Let's Encrypt
+#      allows about 50 new certificates per registered domain and week, shared by everything
+#      under that domain, and every name becomes public in certificate transparency logs.
+# DNS: A/AAAA for drop.example.com AND *.drop.example.com -> this host.
+{
+	on_demand_tls {
+		ask http://127.0.0.1:3010/internal/tls-ask
+	}
+}
+
+(dropper_upstream) {
+	request_body {
+		max_size 2GiB
+	}
+	reverse_proxy 127.0.0.1:3010 {
+		header_up X-Real-IP {remote_host}
+		header_up -True-Client-IP
+		stream_close_delay 10m
+	}
+}
+
+drop.example.com {
+	@private path /metrics* /internal/*
+	respond @private 404
+	import dropper_upstream
+}
+
+*.drop.example.com {
+	tls {
+		on_demand
+	}
+	import dropper_upstream
+}

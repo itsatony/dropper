@@ -1,0 +1,18 @@
+{{define "title"}}{{.Name}} · dropper{{end}}
+{{define "content"}}
+<main class="main share">
+  <section class="card">
+    <h1>{{.Name}}</h1>
+    <p class="hint">{{.Files}} files, {{formatSize .Bytes}}{{if not .ExpiresAt.IsZero}} · available until {{formatTime .ExpiresAt}} UTC{{end}}</p>
+    <div class="item-actions">
+      {{if .Site}}<a class="btn btn-primary" href="{{if .Public}}{{.Site}}{{else}}/serve/{{.ID}}/open{{end}}">Open the webpage</a>{{end}}
+      {{if .Zip}}<a class="btn btn-primary" href="{{.Base}}/zip">Download all as zip</a>{{end}}
+    </div>
+    {{$base := .Base}}
+    {{if .Listed}}<ul class="downloads">
+      {{range .Listed}}<li><a href="{{$base}}/f/{{.Path}}" download>{{.Path}}</a> <small>{{formatSize .Size}}</small></li>{{end}}
+    </ul>{{end}}
+    {{if .More}}<p class="hint">and {{.More}} more files.</p>{{end}}
+  </section>
+</main>
+{{end}}

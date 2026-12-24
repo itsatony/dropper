@@ -23,6 +23,7 @@ type AuditEntry struct {
 	Target    string `json:"target,omitempty"`   // target machine
 	BatchID   string `json:"batch_id,omitempty"` // delivery batch
 	LinkID    string `json:"link_id,omitempty"`  // share link id (never the token)
+	ServeID   string `json:"serve_id,omitempty"` // served website or file share
 	Length    *int   `json:"length,omitempty"`   // text length only, never the text
 	Via       string `json:"via,omitempty"`      // "operator-cli" for actions from the host CLI
 	OSUser    string `json:"os_user,omitempty"`  // OS user of the CLI process (inside the container)
