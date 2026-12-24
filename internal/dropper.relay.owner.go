@@ -186,6 +186,13 @@ type OwnerPage struct {
 	Banner       string
 	Error        string
 	NewLinkURL   string
+	Machine      string // files page
+	Path         string
+	Listing      *Listing
+	Machines     []MachineView
+	Result       *ActionResult
+	ResultName   string
+	Clips        []Clip
 	SpoolWarn    string
 	DeleteWindow string
 }
@@ -223,6 +230,8 @@ func (rl *Relay) ownerPage(r *http.Request, page string, mut func(*OwnerPage)) (
 		}
 	case PageServe:
 		p.Served, err = rl.servedViews(now)
+	case PageClipboard:
+		p.Clips, err = rl.clips(now)
 	}
 	if err != nil {
 		return nil, err

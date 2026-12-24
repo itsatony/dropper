@@ -32,6 +32,11 @@ browser --HTTPS--> relay  (owner UI after OIDC login, or /s/{token} share page)
 - **Share links** (`/s/{token}`): `files` links with a predefined subdir, max file size, max file count, optional total bytes, expiry (default 7 d, max 30 d); `text` links with a text box, max length (default 64 KiB), max submissions (default 1)
 - **Text drops are encrypted** to a separate age recipient whose private identity is only in your vault. Neither the relay nor the target machine can read them
 - **Serve** a webpage at `https://<name>.<serve_domain>/` or files at `/d/{token}`, from the browser or from a path on a connected machine; expires after 24 h unless you choose otherwise; private or public; counters, copy-link, zip download
+- **Files**: browse the allowed folders of any connected machine and download files, or folders as zip
+- **Live preview** of a dev server running on a machine at `https://<name>.<serve_domain>/`, only for the owner, WebSockets included
+- **Machines**: load, memory, disk, failed services; plus **saved actions**, fixed commands you define per machine
+- **Clipboard** shared between your devices, with expiry
+- **Install as an app** on a phone; on Android the share menu can send files and links to dropper (iOS has no share target for web apps)
 - **Logs** page with every upload, download, share, revoke and delete
 - Offline machines get their files when they return (spool is kept up to `spool_ttl`, default 7 d)
 - Prometheus metrics (separate loopback listener), JSON audit log of every action, `/healthz`, `/version`
@@ -45,7 +50,8 @@ browser --HTTPS--> relay  (owner UI after OIDC login, or /s/{token} share page)
 - **Owner auth:** in-app OIDC (authorization code + PKCE). Admitted only if the ID token has `email_verified`, the email equals `owner_email`, and the realm role (`required_realm_role`, default `dropper-owner`) is in the **access token** (`realm_access.roles`, signature checked against the issuer's JWKS, `azp` must be this client, `sub` must match the ID token). If the access token is opaque or does not verify, the roles are read from the verified **ID token's** `realm_access` claim (Keycloak realm-roles mapper with "add to ID token"). Session: HMAC-signed cookie, HttpOnly, Secure, SameSite=Strict, 12 h. The OIDC state, nonce and PKCE verifier live in a signed, short-lived SameSite=Lax flow cookie. Each session also has a server-side record (SQLite) that is checked on every request together with the configured owner email: `POST /logout` deletes it, so a copied cookie stops working immediately; `POST /logout?all=1` ends every session.
 - **Share links:** 256-bit random token; only `sha256(token)` is stored; the token never appears in logs (request logs carry the route pattern). Per-IP rate limit, Origin/Referer CSRF check on POST, counters enforced in one SQLite transaction before a file or text is accepted.
 - **Agent API:** per-agent bearer token configured as sha256, constant-time compare. An agent only sees its own commands.
-- **Agent reads:** only for "Serve", only below the agent's own `serve_roots` (unset = nothing), never keys, credentials, `.env` or `.git`. See ADR-011.
+- **Agent reads:** only for "Serve" and "Files", only below the agent's own `serve_roots` (unset = nothing), never keys, credentials, `.env` or `.git`. See ADR-011.
+- **Tunnel:** the agent keeps one outbound, authenticated connection open; the relay sends requests through it. The agent alone decides: `serve_roots` for files, `preview_ports` (loopback only) for previews, `actions` for commands. All are off when unset. Status is always available. See ADR-012.
 - **Agent writes:** it never accepts a path to write to from the relay, only batch id, root key (`code`/`tmp`), subdir name and file name, each validated again. Roots must be real directories (no symlinks) owned by the agent user and not group/world writable. Subdirs and files are opened relative to directory file descriptors with `O_NOFOLLOW`; a new batch subdir is created exclusively; the final rename is `renameat2(RENAME_NOREPLACE)` (link+unlink fallback), so nothing is ever overwritten.
 - **Client IP:** only a socket peer inside `trusted_proxies` (default loopback) may supply the client IP, via a single `X-Real-IP` (the proxy must overwrite it); `X-Forwarded-For` and `True-Client-IP` are ignored, so spoofed headers cannot dodge per-IP rate limits. Bind the relay to loopback behind your TLS proxy. **Behind Docker** the proxy reaches the relay from the bridge network, so add the bridge CIDR to `trusted_proxies` (the example config includes `172.16.0.0/12`) and have Caddy send `header_up X-Real-IP {remote_host}` (and strip `True-Client-IP`). `/metrics` is served only on `metrics_listen` (default `127.0.0.1:9310`, empty disables), never on the public listener; `/healthz` and `/version` stay public.
 
@@ -78,6 +84,26 @@ browser --HTTPS--> relay  (owner UI after OIDC login, or /s/{token} share page)
 Needs DNS for `<serve_domain>` and `*.<serve_domain>`, and TLS for the website names: see `deploy/Caddyfile.example`. If `public_url` changes, register the new `https://<host>/oidc/callback` at the identity provider first and set `oidc.redirect_url` to it.
 
 Machines installed before 1.3.0 need the new binary AND `serve_roots` in `~/.config/dropper/agent.yaml` (the installer never overwrites an existing config).
+
+### Files, previews and actions (1.4.0)
+
+Per machine, in `~/.config/dropper/agent.yaml`, then `systemctl --user restart dropper-agent`:
+
+```yaml
+  serve_roots: ["~/code"]
+  preview_ports: ["3000-3010", "5173", "8080"]
+  actions:
+    - name: "agent-log"
+      label: "Agent log"
+      command: ["journalctl", "--user", "-u", "dropper-agent", "-n", "50", "--no-pager"]
+    - name: "restart-demo"
+      label: "Restart demo"
+      command: ["systemctl", "--user", "restart", "demo.service"]
+      confirm: true
+      timeout: "2m"
+```
+
+A command is a list of arguments, not a shell line. Actions run inside the unit's sandbox: no `sudo`, and writes only below `ReadWritePaths`. A dev server that checks the Host header sees `localhost:<port>`.
 
 ### Agent (each target machine, as the normal user)
 

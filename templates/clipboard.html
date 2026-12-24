@@ -1,0 +1,26 @@
+{{define "title"}}Clipboard · dropper{{end}}
+{{define "content"}}{{template "shell-top" .}}
+  <section class="card">
+    <h1>Shared clipboard</h1>
+    <div class="banner" id="shared-clip" hidden><p>Shared with dropper:</p><pre class="output" id="shared-clip-text"></pre><div class="item-actions"><button type="button" class="btn btn-primary" id="shared-clip-use">Use this text</button><button type="button" class="btn" id="shared-clip-drop">Discard</button></div></div>
+    <form method="POST" action="/clipboard" class="fields" id="clip-form">
+      <label class="wide">Text or link <textarea name="text" id="clip-text" rows="4" required></textarea></label>
+      <label>Delete after <select name="expiry_hours" data-remember="clip-hours"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option></select></label>
+      <button type="submit" class="btn btn-primary">Save</button>
+    </form>
+    <p class="hint">Only you see this, on every device where you are signed in.</p>
+  </section>
+  <section class="card">
+    <h2>Saved</h2>
+    {{range .Clips}}
+    <article class="item">
+      {{if .URL}}<p><a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Text}}</a></p>{{else}}<pre class="output">{{.Text}}</pre>{{end}}
+      <div class="item-actions">
+        <button type="button" class="btn btn-small copy-path" data-path="{{.Text}}">Copy</button>
+        <form method="POST" action="/clipboard/{{.ID}}/remove"><button type="submit" class="btn btn-small btn-danger">Delete</button></form>
+        <small>deleted in {{.ExpiresIn}}</small>
+      </div>
+    </article>
+    {{else}}<p class="empty">Nothing saved.</p>{{end}}
+  </section>
+{{template "shell-bottom" .}}{{end}}

@@ -169,3 +169,21 @@
 - Websites are same-site with the app, so SameSite=Strict does not stop a served page from sending the owner's cookie to the app. The Origin check (ADR-006) does, which makes it load-bearing: every state change must stay a POST.
 
 **Consequences:** `served` rows keep the download token in plaintext so the link can be shown again (unlike `/s/` tokens); the content sits next to it anyway. Subdomain names become public through certificate transparency when certificates are issued per name.
+
+---
+
+## ADR-012: Agent Tunnel for Files, Previews, Status and Actions
+
+**Date:** 2026-12-24
+**Status:** Accepted
+
+**Context:** The owner works from browsers and phones and wants to look at files, dev servers and the state of all machines, and to run a few routine commands. The long-poll of ADR-007 delivers commands one at a time and cannot carry streams or WebSockets.
+
+**Decision:**
+- Each agent keeps one outbound HTTP/1.1 connection, upgraded to a multiplexed stream (yamux). The relay sends plain HTTP requests through it. Machines still open no port, and the long-poll stays for uploads and deletes.
+- The agent decides everything locally: files below `serve_roots` minus the never-serve list, previews only to loopback ports in `preview_ports`, commands only from `actions`. A relay sends a path, a port or a name, never a command line. The last two are off when unset.
+- No web terminal. One stolen session would then be a shell on every machine; with actions it can only press buttons the machines already offer.
+- A live preview uses the website hosts and the private-site ticket of ADR-011, and is never public, whatever its row says. Other websites below the same domain are same-site and would send its cookie, so writes and WebSockets need the preview's own Origin.
+- Clipboard entries are encrypted with a key derived from the session key. This protects a copied database, not a compromised relay, unlike text drops.
+
+**Consequences:** A compromised relay can now read the status of every machine, browse `serve_roots`, reach the listed ports and press the listed buttons. Keep these lists short and never list an action whose repeated use does harm. Changing the session key makes existing clipboard entries unreadable.

@@ -102,6 +102,18 @@ details summary { cursor: pointer; color: var(--muted); padding: 0.4rem 0; }
 .item { padding: 0.9rem 0; border-top: 1px solid var(--border); }
 .item:first-of-type { border-top: 0; padding-top: 0; }
 
+.entries { list-style: none; margin-top: 0.75rem; }
+.entries li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 1rem; min-height: var(--touch); border-top: 1px solid var(--border); }
+.machines { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.machines .card { margin: 0; }
+.machines h2 { margin: 0; }
+.facts { margin: 0.75rem 0; }
+.facts div { display: flex; justify-content: space-between; gap: 1rem; padding: 0.2rem 0; }
+.facts dt { color: var(--muted); }
+.facts dd { text-align: right; overflow-wrap: anywhere; }
+.tag-good { color: var(--good); }
+.output { font: 0.85rem/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.6rem; margin: 0.6rem 0; max-height: 24rem; overflow: auto; }
+
 /* --- toasts --- */
 #toast-container { position: fixed; right: 1rem; bottom: 1rem; z-index: 10; display: grid; gap: 0.5rem; max-width: calc(100vw - 2rem); }
 .toast { padding: 0.7rem 1rem; border-radius: var(--radius); background: var(--fg); color: var(--bg); transition: opacity 0.3s; }
@@ -113,7 +125,7 @@ details summary { cursor: pointer; color: var(--muted); padding: 0.4rem 0; }
 @media (max-width: 760px) {
   .app { display: block; }
   .rail { position: fixed; inset: auto 0 0 0; z-index: 5; flex-direction: row; justify-content: space-around; min-height: 0; padding: 0.3rem 0.3rem calc(0.3rem + env(safe-area-inset-bottom)); background: var(--surface); border: 0; border-top: 1px solid var(--border); }
-  .rail a { flex: 1; flex-direction: column; justify-content: center; gap: 0.1rem; padding: 0.25rem; font-size: 0.72rem; }
+  .rail a { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: 0.1rem; padding: 0.25rem 0; font-size: 0.62rem; white-space: nowrap; }
   .main { padding: 0.75rem; }
   .app .main { padding-bottom: 5.5rem; }
   .owner-email { display: none; }

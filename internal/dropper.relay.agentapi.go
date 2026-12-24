@@ -17,7 +17,8 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-const ctxAgent ctxKey = ctxOwner + 1
+// ctxAgent must differ from every owner key: agent and owner identity never mix.
+const ctxAgent ctxKey = 100
 
 func agentName(r *http.Request) string {
 	v, _ := r.Context().Value(ctxAgent).(string)

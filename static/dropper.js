@@ -261,7 +261,7 @@
       return base + "?target=" + encodeURIComponent(t.value) + "&root=" + encodeURIComponent(r.value);
     }
 
-    function upload(files) {
+    function upload(files, onsuccess) {
       if (!files.length) { showToast(MSG_NO_FILES, "error"); return; }
       var fd = new FormData();
       files.forEach(function (f) { fd.append(FIELD_FILES, f, f.name); });
@@ -280,6 +280,7 @@
         if (body && body.results) renderResults(results, body.results);
         if (xhr.status === 200) {
           showToast(body.accepted + " file(s) queued", "success");
+          if (onsuccess) onsuccess();
           pending = [];
           if (input) input.value = "";
           if (!shareForm) setTimeout(function () { window.location.reload(); }, PROGRESS_HIDE_DELAY_MS);
@@ -290,6 +291,8 @@
       xhr.onerror = function () { bar.hidden = true; showToast(MSG_NETWORK, "error"); };
       xhr.send(fd);
     }
+
+    sendShared = upload;
 
     function addFiles(list) {
       Array.prototype.forEach.call(list, function (f) { pending.push(f); });
@@ -328,7 +331,75 @@
     }
   }
 
-  function init() { initRemember(); initServe(); initUpload(); }
+  // --- machines: run an action and show its output in place ---
+
+  function initActions() {
+    document.addEventListener("submit", function (e) {
+      var form = e.target;
+      if (e.defaultPrevented || !form.classList.contains("action-form")) return;
+      e.preventDefault();
+      var out = form.parentNode.parentNode.querySelector("pre.output");
+      var button = form.querySelector("button");
+      button.disabled = true;
+      out.hidden = false;
+      out.textContent = button.textContent + " …";
+      post(form.action, null).then(function (b) {
+        var head = b.error ? b.error : (b.exit ? "failed (exit " + b.exit + ")" : "done");
+        out.textContent = button.textContent + ": " + head + "\n" + (b.output || "(no output)") + (b.truncated ? "\n[cut after 64 KiB]" : "");
+      }, function (err) { out.textContent = button.textContent + ": " + err.message; })
+        .then(function () { button.disabled = false; });
+    });
+    document.querySelectorAll("[data-autosubmit]").forEach(function (el) {
+      el.addEventListener("change", function () {
+        var path = el.form.querySelector("[name=path]");
+        if (path) path.value = ""; // a path belongs to one machine
+        el.form.submit();
+      });
+    });
+  }
+
+  // --- installed app: what the phone's share menu left for us (see sw.js) ---
+
+  var SHARE_CACHE = "dropper-share";
+
+  function initShared() {
+    if ("serviceWorker" in navigator && document.querySelector(".rail")) navigator.serviceWorker.register("/sw.js").catch(function () { /* optional */ });
+    if (!window.caches) return;
+    var box = document.getElementById("shared");
+    var clip = document.getElementById("clip-text");
+    if (!box && !clip) return;
+    window.caches.has(SHARE_CACHE).then(function (yes) { return yes ? window.caches.open(SHARE_CACHE) : null; }).then(function (cache) {
+      if (!cache) return null;
+      if (clip) {
+        return cache.match("/shared/text").then(function (r) { return r ? r.text() : null; }).then(function (t) {
+          if (t === null) return;
+          var ask = document.getElementById("shared-clip");
+          var end = function () { ask.hidden = true; window.caches.delete(SHARE_CACHE); };
+          document.getElementById("shared-clip-text").textContent = t;
+          document.getElementById("shared-clip-use").addEventListener("click", function () { clip.value = t; end(); });
+          document.getElementById("shared-clip-drop").addEventListener("click", end);
+          ask.hidden = false;
+        });
+      }
+      return cache.keys().then(function (keys) {
+        return Promise.all(keys.filter(function (k) { return k.url.indexOf("/shared/file/") > 0; }).map(function (k) {
+          return cache.match(k).then(function (r) {
+            return r.blob().then(function (b) { return new File([b], decodeURIComponent(r.headers.get("X-Name")), { type: b.type }); });
+          });
+        }));
+      }).then(function (files) {
+        if (!files.length) return;
+        function done() { box.hidden = true; window.caches.delete(SHARE_CACHE); }
+        document.getElementById("shared-names").textContent = "Shared: " + files.map(function (f) { return f.name; }).join(", ");
+        document.getElementById("shared-send").addEventListener("click", function () { if (sendShared) sendShared(files, done); });
+        document.getElementById("shared-drop").addEventListener("click", done);
+        box.hidden = false;
+      });
+    }).catch(function () { /* storage unavailable */ });
+  }
+  var sendShared = null; // set by initUpload
+
+  function init() { initRemember(); initServe(); initUpload(); initActions(); initShared(); }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();

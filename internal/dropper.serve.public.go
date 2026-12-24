@@ -76,19 +76,24 @@ func (rl *Relay) siteMessage(w http.ResponseWriter, status int, msg string) {
 }
 
 func (rl *Relay) handleSite(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	slug, _ := rl.siteSlug(r.Host)
+	v, err := rl.store.ServedBySlug(slug)
+	preview := err == nil && v.Preview()
+	if !preview && r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set(HeaderAllow, http.MethodGet+", "+http.MethodHead)
 		rl.siteMessage(w, http.StatusMethodNotAllowed, ErrMsgMethod)
 		return
 	}
-	slug, _ := rl.siteSlug(r.Host)
-	v, err := rl.store.ServedBySlug(slug)
-	if err != nil || !v.Servable(rl.now()) {
+	if err != nil || !v.Openable(rl.now()) {
 		rl.siteMessage(w, http.StatusNotFound, ErrMsgServeGone)
 		return
 	}
 	if r.URL.Path == SiteEnterPath {
 		rl.enterSite(w, r, v)
+		return
+	}
+	if preview {
+		rl.servePreview(w, r, v)
 		return
 	}
 	if !v.Public && !rl.siteAllowed(r, v) {
@@ -146,12 +151,12 @@ func (rl *Relay) enterSite(w http.ResponseWriter, r *http.Request, v *Served) {
 // handleServeOpen sends the signed-in owner to an item, private or not.
 func (rl *Relay) handleServeOpen(w http.ResponseWriter, r *http.Request) {
 	v, err := rl.store.ServedByID(chi.URLParam(r, URLParamID))
-	if err != nil || !v.Servable(rl.now()) {
+	if err != nil || !v.Openable(rl.now()) {
 		rl.renderGone(w, http.StatusNotFound, ErrMsgServeGone)
 		return
 	}
 	target := rl.shareURL(v)
-	if v.Web && !v.Public {
+	if v.Web && (!v.Public || v.Preview()) {
 		sid, _ := r.Context().Value(ctxSession).(string)
 		t, err := SignValue(rl.cfg.Relay.SessionKeyBytes(), purposeSiteTicket, siteGrant{ID: v.ID, SID: sid, ExpiresAt: rl.now().Add(SiteTicketMaxAge).Unix()})
 		if err != nil {
@@ -424,7 +429,7 @@ func (rl *Relay) servedViews(now time.Time) ([]ServedView, error) {
 			v.Status = ServeStatusExpired
 		}
 		sv := ServedView{Served: *v, Name: displayName(v), Link: rl.shareURL(v), DownloadURL: rl.downloadURL(v),
-			Live: v.Live(now) || v.Status == ServeStatusFailed, Ready: v.Servable(now), Fetching: v.FetchID != ""}
+			Live: v.Live(now) || v.Status == ServeStatusFailed, Ready: v.Openable(now), Fetching: v.FetchID != ""}
 		if sv.Live && !v.ExpiresAt.IsZero() {
 			sv.ExpiresIn = shortDuration(v.ExpiresAt.Sub(now))
 		}

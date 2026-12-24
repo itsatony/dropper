@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-24
+
+Everything new here is for the signed-in owner only.
+
+### Added
+- **Files**: browse the `serve_roots` of a connected machine and download a file (resumable) or a folder as zip
+- **Live preview**: open a dev server running on a machine at `https://<name>.<serve_domain>/`, WebSockets and hot reload included. Never public. The machine must list the port in `preview_ports`
+- **Machines**: load, memory, disk, failed systemd units, uptime and agent version of every machine
+- **Saved actions**: buttons for fixed commands from `actions` in the machine's own `agent.yaml`, with output and an optional confirmation. The relay sends only the name
+- **Clipboard**: text and links shared between your devices, 1 h to 7 d, encrypted in the database
+- **Installable app**: add dropper to the home screen; on Android, share photos, files and links to it from any app
+- An agent never serves or lists its own token and age identity, even when `serve_roots` covers them
+- An outbound tunnel from each agent (`GET /agent/v1/tunnel`), so machines still open no port. An older agent keeps working without the new features
+
+### Fixed
+- A response that took longer than 30 s could cancel the next request on the same connection. Requests without a body no longer have a read deadline
+
 ## [1.3.1] - 2026-12-24
 
 ### Security

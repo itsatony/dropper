@@ -14,6 +14,17 @@ agent:
   # Folders the owner may serve from this machine by typing a path in the web UI. Empty or
   # missing = nothing can be read. Keys, credentials, .env and .git are never served.
   serve_roots: ["~/code"]
+  # Local ports the owner may open as a private live preview (ports or ranges, from 1024 up).
+  # Only this machine's loopback is reached. Empty or missing = none.
+  # preview_ports: ["3000-3010", "5173"]
+  # Commands the owner may start from the Machines page. The relay sends only the name; the
+  # command is a list of arguments (no shell) and takes no input. Empty or missing = none.
+  # actions:
+  #   - name: "agent-log"
+  #     label: "Agent log"
+  #     command: ["journalctl", "--user", "-u", "dropper-agent", "-n", "50", "--no-pager"]
+  #     confirm: false                             # true = ask before running
+  #     timeout: "1m"                              # at most 10m
   max_file_bytes: 2147483648                     # refuse a delivery larger than this (2 GiB)
   max_batch_bytes: 17179869184                   # refuse a batch larger than this in total (16 GiB)
   # manifest_path: "~/.local/state/dropper/manifest.jsonl"   # default shown

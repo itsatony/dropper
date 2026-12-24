@@ -14,6 +14,8 @@ var logCategories = map[string]string{
 	AuditActionUpload: LogFilterUploads, AuditActionUploadRefused: LogFilterUploads, AuditActionDelivered: LogFilterUploads,
 	AuditActionDeliveryFailed: LogFilterUploads, AuditActionLinkUse: LogFilterUploads, AuditActionTextSubmit: LogFilterUploads,
 	AuditActionServeContent: LogFilterUploads, AuditActionServeFail: LogFilterUploads,
+	AuditActionFetchFile: LogFilterDownloads, AuditActionPreview: LogFilterShares, AuditActionRun: LogFilterActions,
+	AuditActionClipAdd: LogFilterActions, AuditActionClipRemove: LogFilterDeletes,
 	AuditActionDownload: LogFilterDownloads, AuditActionDownloadZip: LogFilterDownloads,
 	AuditActionLinkCreate: LogFilterShares, AuditActionLinkRefused: LogFilterShares,
 	AuditActionServeCreate: LogFilterShares, AuditActionServeUpdate: LogFilterShares,
@@ -24,7 +26,7 @@ var logCategories = map[string]string{
 	AuditActionLogin:       LogFilterAuth, AuditActionLoginRefused: LogFilterAuth, AuditActionLogout: LogFilterAuth, AuditActionAgentAuthFail: LogFilterAuth,
 }
 
-var logFilters = []string{LogFilterAll, LogFilterUploads, LogFilterDownloads, LogFilterShares, LogFilterDeletes, LogFilterAuth}
+var logFilters = []string{LogFilterAll, LogFilterUploads, LogFilterDownloads, LogFilterShares, LogFilterDeletes, LogFilterActions, LogFilterAuth}
 
 // LogRow is one audit entry on the logs page.
 type LogRow struct {

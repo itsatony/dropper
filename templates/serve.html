@@ -40,18 +40,34 @@
   </section>
 
   <section class="card">
+    <h2>Live preview of a running server</h2>
+    <form method="POST" action="/previews" class="fields">
+      <label>Machine
+        <select name="machine" data-remember="serve-machine">{{range .Agents}}<option value="{{.Name}}">{{if .Label}}{{.Label}}{{else}}{{.Name}}{{end}} - {{if .Online}}online{{else}}offline{{end}}</option>{{end}}</select>
+      </label>
+      <label>Port <input name="port" type="number" min="1024" max="65535" required placeholder="5173" data-remember="preview-port"></label>
+      <label class="grow">Subdomain
+        <span class="affix"><input name="slug" maxlength="63" placeholder="random if empty" pattern="[A-Za-z0-9]([A-Za-z0-9\-]*[A-Za-z0-9])?" title="letters, digits and inner hyphens" autocapitalize="off" spellcheck="false"><span>.{{.ServeDomain}}</span></span>
+      </label>
+      <label>Expires after <select name="expiry_hours">{{template "expiry" true}}</select></label>
+      <button type="submit" class="btn btn-primary">Open a preview</button>
+    </form>
+    <p class="hint">Shows what a dev server on that machine answers right now, only to you. The port must be in the machine's preview_ports.</p>
+  </section>
+
+  <section class="card">
     <h2>Being served</h2>
     {{range .Served}}
     <article class="item{{if not .Live}} ended{{end}}"{{if .Fetching}} data-poll{{end}}>
       <div class="item-head">
         <strong>{{.Name}}</strong>
-        <span class="tag">{{if .Web}}webpage{{else}}files{{end}}</span>
+        <span class="tag">{{if .Preview}}live preview{{else if .Web}}webpage{{else}}files{{end}}</span>
         {{if .Live}}<span class="tag{{if .Public}} tag-hot{{end}}">{{if .Public}}public{{else}}private{{end}}</span>{{end}}
         {{if .Fetching}}<span class="tag">fetching from {{.Agent}}</span>{{else if ne .Status "ready"}}<span class="tag{{if eq .Status "failed"}} tag-bad{{end}}">{{if eq .Status "pending"}}waiting for files{{else}}{{.Status}}{{end}}</span>{{end}}
       </div>
       {{if .Detail}}<p class="err">{{.Detail}}</p>{{end}}
       {{if .Ready}}<p><a href="/serve/{{.ID}}/open" target="_blank" rel="noopener">{{.Link}}</a></p>{{end}}
-      <p class="hint">{{.Files}} files, {{formatSize .Bytes}} · {{if .Web}}{{.Views}} views · {{end}}{{.Downloads}} downloads · {{if .ExpiresIn}}expires in {{.ExpiresIn}}{{else if .Live}}never expires{{else}}created {{formatTime .CreatedAt}}{{end}}{{if .SourcePath}} · {{.Agent}}:{{.SourcePath}}{{end}}</p>
+      <p class="hint">{{if not .Preview}}{{.Files}} files, {{formatSize .Bytes}} · {{if .Web}}{{.Views}} views · {{end}}{{.Downloads}} downloads · {{end}}{{if .ExpiresIn}}expires in {{.ExpiresIn}}{{else if .Live}}never expires{{else}}created {{formatTime .CreatedAt}}{{end}}{{if .SourcePath}} · {{.Agent}}:{{.SourcePath}}{{end}}</p>
       <div class="item-actions">
         {{if .Ready}}
         <button type="button" class="btn btn-small copy-path" data-path="{{.Link}}">Copy link</button>
@@ -60,9 +76,9 @@
         {{end}}
         {{if .Live}}
         {{if eq .Source "machine"}}<form method="POST" action="/serve/{{.ID}}/refresh"><button type="submit" class="btn btn-small">Refresh from {{.Agent}}</button></form>
-        {{else}}<label class="btn btn-small">Replace files<input type="file" multiple class="sr-only serve-replace" data-url="/serve/{{.ID}}/files"></label>
+        {{else if not .Preview}}<label class="btn btn-small">Replace files<input type="file" multiple class="sr-only serve-replace" data-url="/serve/{{.ID}}/files"></label>
         <label class="btn btn-small">Replace folder<input type="file" webkitdirectory class="sr-only serve-replace" data-url="/serve/{{.ID}}/files"></label>{{end}}
-        <form method="POST" action="/serve/{{.ID}}/stop" data-confirm="Stop serving {{.Name}} and delete its copy on the relay?"><button type="submit" class="btn btn-small btn-danger">Stop</button></form>
+        <form method="POST" action="/serve/{{.ID}}/stop" data-confirm="Stop serving {{.Name}}{{if not .Preview}} and delete its copy on the relay{{end}}?"><button type="submit" class="btn btn-small btn-danger">Stop</button></form>
         {{else}}
         <form method="POST" action="/serve/{{.ID}}/remove"><button type="submit" class="btn btn-small">Remove from list</button></form>
         {{end}}
@@ -73,8 +89,8 @@
           {{if .Web}}<label class="grow">Subdomain <input name="slug" maxlength="63" value="{{.Slug}}" required autocapitalize="off" spellcheck="false"></label>{{end}}
           <label class="grow">Title <input name="title" maxlength="200" value="{{.Title}}"></label>
           <label>Expires, from now <select name="expiry_hours"><option value="keep" selected>no change</option>{{template "expiry" false}}</select></label>
-          <label class="check"><input type="checkbox" name="public" value="1"{{if .Public}} checked{{end}}> Public</label>
-          <label class="check"><input type="checkbox" name="zip" value="1"{{if .Zip}} checked{{end}}> Offer zip download</label>
+          {{if not .Preview}}<label class="check"><input type="checkbox" name="public" value="1"{{if .Public}} checked{{end}}> Public</label>
+          <label class="check"><input type="checkbox" name="zip" value="1"{{if .Zip}} checked{{end}}> Offer zip download</label>{{end}}
           <button type="submit" class="btn btn-primary">Save</button>
         </form>
       </details>

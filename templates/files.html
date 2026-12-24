@@ -1,0 +1,28 @@
+{{define "title"}}Files · dropper{{end}}
+{{define "content"}}{{template "shell-top" .}}
+  <section class="card">
+    <h1>Files on your machines</h1>
+    <form method="GET" action="/files" class="fields">
+      <label>Machine
+        <select name="machine" data-autosubmit>{{$m := .Machine}}<option value="">choose…</option>{{range .Agents}}<option value="{{.Name}}"{{if eq .Name $m}} selected{{end}}>{{if .Label}}{{.Label}}{{else}}{{.Name}}{{end}}{{if not .Online}} - offline{{end}}</option>{{end}}</select>
+      </label>
+      <label class="grow">Go to path <input name="path" value="{{.Path}}" maxlength="1024" placeholder="~/code/project" autocapitalize="off" spellcheck="false"></label>
+      <button type="submit" class="btn">Open</button>
+    </form>
+    {{with .Listing}}
+    <div class="item-head">
+      {{if .Path}}<a class="btn btn-small" href="/files?machine={{$m}}&amp;path={{.Parent}}">Up</a>
+      <code>{{.Path}}</code>
+      <a class="btn btn-small" href="/files/download?machine={{$m}}&amp;path={{.Path}}" download>Folder as zip</a>{{end}}
+    </div>
+    <ul class="entries">
+      {{range .Entries}}<li>{{if .Dir}}<a href="/files?machine={{$m}}&amp;path={{.Path}}">{{.Name}}/</a>
+      {{else}}<a href="/files/download?machine={{$m}}&amp;path={{.Path}}" download>{{.Name}}</a>
+      <small>{{formatSize .Size}} · {{formatTime .Time}}</small>{{end}}</li>
+      {{else}}<li class="empty">This folder is empty.</li>{{end}}
+    </ul>
+    {{if .More}}<p class="hint">{{.More}} more entries are not shown.</p>{{end}}
+    {{if .Hidden}}<p class="hint">{{.Hidden}} entries are left out: keys, credentials, .env, .git, links and special files.</p>{{end}}
+    {{else}}<p class="empty">{{if not .Machine}}Choose a machine to look at the folders it allows.{{end}}</p>{{end}}
+  </section>
+{{template "shell-bottom" .}}{{end}}

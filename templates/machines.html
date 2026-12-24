@@ -1,0 +1,35 @@
+{{define "title"}}Machines · dropper{{end}}
+{{define "content"}}{{template "shell-top" .}}
+  {{with .Result}}
+  <section class="card highlight">
+    <h2>{{$.ResultName}}: {{if .Error}}{{.Error}}{{else if .Exit}}failed (exit {{.Exit}}){{else}}done{{end}}</h2>
+    <pre class="output">{{if .Output}}{{.Output}}{{else}}(no output){{end}}</pre>
+    {{if .Truncated}}<p class="hint">Output cut after 64 KiB.</p>{{end}}
+  </section>
+  {{end}}
+  <div class="machines">
+  {{range .Machines}}{{$agent := .Name}}
+  <section class="card">
+    <div class="item-head"><h2>{{if .Label}}{{.Label}}{{else}}{{.Name}}{{end}}</h2>
+      {{if .Status}}<span class="tag tag-good">connected</span>{{else}}<span class="tag tag-bad">{{if .Online}}no tunnel{{else}}offline{{end}}</span>{{end}}</div>
+    {{with .Status}}
+    <dl class="facts">
+      <div><dt>Load</dt><dd>{{printf "%.2f" (index .Load 0)}} <small>of {{.CPUs}} CPUs</small></dd></div>
+      <div><dt>Memory</dt><dd{{if ge .MemUsedPercent 90}} class="err"{{end}}>{{.MemUsedPercent}} % <small>of {{formatBytes .MemTotal}}</small></dd></div>
+      {{range .Disks}}<div><dt>Disk {{.Path}}</dt><dd{{if ge .UsedPercent 90}} class="err"{{end}}>{{.UsedPercent}} % <small>{{formatBytes .Free}} free</small></dd></div>{{end}}
+      <div><dt>Failed services</dt><dd>{{if .Failed}}{{range .Failed}}<span class="err">{{.}}</span><br>{{end}}{{else}}none{{end}}</dd></div>
+    </dl>
+    {{if .Actions}}<div class="item-actions">
+      {{range .Actions}}<form method="POST" action="/machines/{{$agent}}/actions/{{.Name}}" class="action-form"{{if .Confirm}} data-confirm="Run “{{.Label}}” on {{$agent}}?"{{end}}>
+        <button type="submit" class="btn btn-small" title="{{.Command}}">{{.Label}}</button></form>{{end}}
+    </div>
+    <pre class="output" hidden></pre>{{end}}
+    {{end}}
+    {{if .Err}}<p class="hint">{{.Err}}</p>{{end}}
+    <p class="hint">{{with .Status}}{{.OS}} · agent {{.Version}}{{else}}last seen {{.LastSeen}}{{end}}{{if .Uptime}} · up {{.Uptime}}{{end}}</p>
+    {{if .Status}}{{if .Status.Roots}}<p><a href="/files?machine={{.Name}}">Browse files</a></p>{{end}}{{end}}
+  </section>
+  {{end}}
+  </div>
+  <p class="hint">Buttons run fixed commands from the <code>actions</code> list in each machine's own agent.yaml. dropper cannot send any other command.</p>
+{{template "shell-bottom" .}}{{end}}

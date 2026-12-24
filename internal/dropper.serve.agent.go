@@ -94,29 +94,40 @@ func cleanDetail(s string) string {
 
 // serveSource is a file or folder this machine agreed to serve.
 type serveSource struct {
-	root  *os.Root // the folder, or the folder that holds the file
-	files []string
+	root   *os.Root // the folder, or the folder that holds the file
+	files  []string
+	single bool // one file was asked for, not a folder
 }
 
 func (s *serveSource) close() { _ = s.root.Close() }
 
-// openServeSource decides LOCALLY whether path may be served: it must resolve (symlinks
-// included) to a place below one of this machine's serve_roots and must not touch the
-// never-serve list. Inside a folder, symlinks and special files are left out.
+// openServeSource opens a path this machine agrees to serve. Inside a folder, symlinks and
+// special files are left out.
 func openServeSource(cfg *AgentConfig, p string) (*serveSource, error) {
+	base, rel, err := resolveServePath(cfg, p)
+	if err != nil {
+		return nil, err
+	}
+	return listServeSource(cfg, base, rel)
+}
+
+// resolveServePath decides LOCALLY whether path may be read: it must resolve (symlinks
+// included) to a place below one of this machine's serve_roots and must not touch the
+// never-serve list. It returns the root and the path below it.
+func resolveServePath(cfg *AgentConfig, p string) (base, rel string, err error) {
 	if len(cfg.ServeRoots) == 0 {
-		return nil, errors.New(ErrMsgFetchDisabled)
+		return "", "", errors.New(ErrMsgFetchDisabled)
 	}
 	p = ExpandHome(p, cfg.home)
 	if !filepath.IsAbs(p) {
-		return nil, errors.New(ErrMsgServePathAbs)
+		return "", "", errors.New(ErrMsgServePathAbs)
 	}
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		if !withinAny(cfg.ServeRoots, filepath.Clean(p)) {
-			return nil, errors.New(ErrMsgFetchOutside) // do not reveal what exists elsewhere
+			return "", "", errors.New(ErrMsgFetchOutside) // do not reveal what exists elsewhere
 		}
-		return nil, errors.New(ErrMsgFetchMissing)
+		return "", "", errors.New(ErrMsgFetchMissing)
 	}
 	for _, sr := range cfg.ServeRoots {
 		base, err := filepath.EvalSymlinks(sr)
@@ -127,12 +138,16 @@ func openServeSource(cfg *AgentConfig, p string) (*serveSource, error) {
 		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
-		if NeverServe(filepath.ToSlash(rel)) {
-			return nil, errors.New(ErrMsgFetchDenied)
+		st, err := os.Stat(real) //nolint:gosec // just checked to lie below a serve root
+		if err != nil {
+			return "", "", errors.New(ErrMsgFetchMissing)
 		}
-		return listServeSource(base, rel, cfg.MaxBatchBytes)
+		if NeverServe(filepath.ToSlash(rel)) || cfg.ownSecret(st) {
+			return "", "", errors.New(ErrMsgFetchDenied)
+		}
+		return base, rel, nil
 	}
-	return nil, errors.New(ErrMsgFetchOutside)
+	return "", "", errors.New(ErrMsgFetchOutside)
 }
 
 func withinAny(roots []string, p string) bool {
@@ -144,7 +159,17 @@ func withinAny(roots []string, p string) bool {
 	return false
 }
 
-func listServeSource(base, rel string, maxBytes int64) (*serveSource, error) {
+// ownSecret reports whether a file is the agent's token or age identity, whatever its name.
+func (c *AgentConfig) ownSecret(st fs.FileInfo) bool {
+	for _, p := range []string{c.TokenFile, c.IdentityFile} {
+		if own, err := os.Stat(p); err == nil && os.SameFile(own, st) {
+			return true
+		}
+	}
+	return false
+}
+
+func listServeSource(cfg *AgentConfig, base, rel string) (*serveSource, error) {
 	outer, err := os.OpenRoot(base)
 	if err != nil {
 		return nil, errors.New(ErrMsgFetchMissing)
@@ -167,7 +192,7 @@ func listServeSource(base, rel string, maxBytes int64) (*serveSource, error) {
 	}
 	src := &serveSource{root: root}
 	if single != "" {
-		src.files = []string{single}
+		src.files, src.single = []string{single}, true
 		return src, nil
 	}
 	var total int64
@@ -191,7 +216,10 @@ func listServeSource(base, rel string, maxBytes int64) (*serveSource, error) {
 		if err != nil {
 			return err
 		}
-		if total += info.Size(); total > maxBytes {
+		if cfg.ownSecret(info) {
+			return nil
+		}
+		if total += info.Size(); total > cfg.MaxBatchBytes {
 			return errors.New(ErrMsgFetchTooBig)
 		}
 		if len(src.files) >= MaxServeFiles {
