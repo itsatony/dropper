@@ -21,9 +21,12 @@ import (
 const purposeSiteTicket, purposeSiteCookie = "site-ticket", "site-cookie"
 
 // siteGrant lets the owner's browser open one private website. A website runs on its own
-// host, so it never sees the owner's session cookie.
+// host, so it never sees the owner's session cookie. The grant names the session it came
+// from and ends with it: logout closes private websites too. (The session id alone opens
+// nothing; the session cookie is signed for its own purpose.)
 type siteGrant struct {
 	ID        string `json:"s"`
+	SID       string `json:"i"`
 	ExpiresAt int64  `json:"x"`
 }
 
@@ -110,21 +113,27 @@ func (rl *Relay) siteCookieName() string {
 
 func (rl *Relay) siteAllowed(r *http.Request, v *Served) bool {
 	c, err := r.Cookie(rl.siteCookieName())
-	return err == nil && rl.grantValid(purposeSiteCookie, c.Value, v)
+	if err != nil {
+		return false
+	}
+	_, ok := rl.validGrant(purposeSiteCookie, c.Value, v)
+	return ok
 }
 
-func (rl *Relay) grantValid(purpose, value string, v *Served) bool {
-	var g siteGrant
-	return VerifyValue(rl.cfg.Relay.SessionKeyBytes(), purpose, value, &g) == nil && g.ID == v.ID && rl.now().Unix() < g.ExpiresAt
+func (rl *Relay) validGrant(purpose, value string, v *Served) (g siteGrant, ok bool) {
+	ok = VerifyValue(rl.cfg.Relay.SessionKeyBytes(), purpose, value, &g) == nil && g.ID == v.ID && rl.now().Unix() < g.ExpiresAt &&
+		rl.store.SessionValid(g.SID, rl.cfg.Relay.OIDC.OwnerEmail, rl.now())
+	return g, ok
 }
 
 // enterSite swaps a one-minute ticket for a cookie on the website's own host.
 func (rl *Relay) enterSite(w http.ResponseWriter, r *http.Request, v *Served) {
-	if !rl.grantValid(purposeSiteTicket, r.URL.Query().Get(QueryParamTicket), v) {
+	g, ok := rl.validGrant(purposeSiteTicket, r.URL.Query().Get(QueryParamTicket), v)
+	if !ok {
 		rl.siteMessage(w, http.StatusForbidden, ErrMsgServePrivate)
 		return
 	}
-	val, err := SignValue(rl.cfg.Relay.SessionKeyBytes(), purposeSiteCookie, siteGrant{ID: v.ID, ExpiresAt: rl.now().Add(SiteCookieMaxAge).Unix()})
+	val, err := SignValue(rl.cfg.Relay.SessionKeyBytes(), purposeSiteCookie, siteGrant{ID: v.ID, SID: g.SID, ExpiresAt: rl.now().Add(SiteCookieMaxAge).Unix()})
 	if err != nil {
 		rl.siteMessage(w, http.StatusInternalServerError, ErrMsgInternal)
 		return
@@ -143,7 +152,8 @@ func (rl *Relay) handleServeOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	target := rl.shareURL(v)
 	if v.Web && !v.Public {
-		t, err := SignValue(rl.cfg.Relay.SessionKeyBytes(), purposeSiteTicket, siteGrant{ID: v.ID, ExpiresAt: rl.now().Add(SiteTicketMaxAge).Unix()})
+		sid, _ := r.Context().Value(ctxSession).(string)
+		t, err := SignValue(rl.cfg.Relay.SessionKeyBytes(), purposeSiteTicket, siteGrant{ID: v.ID, SID: sid, ExpiresAt: rl.now().Add(SiteTicketMaxAge).Unix()})
 		if err != nil {
 			RespondError(w, http.StatusInternalServerError, ErrCodeInternal, ErrMsgInternal)
 			return

@@ -195,6 +195,28 @@ func TestServePrivateWebsiteNeedsOwnerTicket(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, e.do(http.MethodGet, host, "/", nil, nil, grant).StatusCode)
 }
 
+func TestLogoutClosesPrivateWebsites(t *testing.T) {
+	e := startServeRelay(t)
+	v := e.serve(url.Values{"as": {"web"}, "slug": {"priv"}}, []servedPart{{"index.html", "secret"}})
+	host := "priv." + testServeDomain
+	open := func() string {
+		loc, err := url.Parse(e.do(http.MethodGet, "", "/serve/"+v.ID+"/open", nil, nil, e.cookie).Header.Get("Location"))
+		require.NoError(t, err)
+		return loc.RequestURI()
+	}
+	grant := e.do(http.MethodGet, host, open(), nil, nil).Cookies()[0]
+	require.Equal(t, http.StatusOK, e.do(http.MethodGet, host, "/", nil, nil, grant).StatusCode)
+	unused := open()
+
+	require.Equal(t, http.StatusSeeOther, e.do(http.MethodPost, "", "/logout", nil, nil, e.cookie).StatusCode)
+	assert.Equal(t, http.StatusForbidden, e.do(http.MethodGet, host, "/", nil, nil, grant).StatusCode, "the cookie ends with the session")
+	assert.Equal(t, http.StatusForbidden, e.do(http.MethodGet, host, unused, nil, nil).StatusCode, "so does an unused ticket")
+
+	// a new login does not revive the old grant
+	e.refreshSession()
+	assert.Equal(t, http.StatusForbidden, e.do(http.MethodGet, host, "/", nil, nil, grant).StatusCode)
+}
+
 func TestServeFilesDownloadsAndZip(t *testing.T) {
 	e := startServeRelay(t)
 	v := e.serve(url.Values{"as": {"files"}, "title": {"My <b>files</b>"}, "public": {"1"}, "zip": {"1"}},
