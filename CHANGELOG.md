@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] - 2026-12-24
+
+### Security
+- Access to a private website ends when the login it came from ends. In 1.3.0 a browser that had opened a private website kept access for up to 12 h after logout
+
 ## [1.3.0] - 2026-12-24
 
 ### Added
