@@ -548,7 +548,8 @@ func isUploadRequest(r *http.Request) bool {
 func (rl *Relay) readDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
-		if isUploadRequest(r) {
+		switch {
+		case isUploadRequest(r):
 			// until the handler reads the body, the fixed deadline applies (e.g. a refused request)
 			_ = rc.SetReadDeadline(time.Now().Add(rl.readTimeout))
 			maxBody := rl.cfg.Relay.MaxBatchBytes
@@ -562,11 +563,11 @@ func (rl *Relay) readDeadlines(next http.Handler) http.Handler {
 				absolute = time.Now().Add(rl.uploadHardMax) // an agent streams a folder without declaring its size
 			}
 			r.Body = &idleBody{rc: rc, body: r.Body, idle: rl.uploadIdle, absolute: absolute}
-		} else if r.Body == http.NoBody {
+		case r.Body == http.NoBody:
 			// Nothing left to read. A deadline passing during a long response would cancel the
 			// context of this request AND of later ones on the same (proxy-pooled) connection.
 			_ = rc.SetReadDeadline(time.Time{})
-		} else {
+		default:
 			_ = rc.SetReadDeadline(time.Now().Add(rl.readTimeout))
 		}
 		next.ServeHTTP(w, r)

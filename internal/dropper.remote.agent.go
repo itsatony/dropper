@@ -193,7 +193,7 @@ func failedUnits(ctx context.Context) []string {
 	var out []string
 	for _, scope := range []string{"--system", "--user"} {
 		cctx, cancel := context.WithTimeout(ctx, StatusCmdTimeout)
-		raw, err := exec.CommandContext(cctx, "systemctl", scope, "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager").Output()
+		raw, err := exec.CommandContext(cctx, "systemctl", scope, "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager").Output() //nolint:gosec // fixed arguments
 		cancel()
 		if err != nil {
 			continue

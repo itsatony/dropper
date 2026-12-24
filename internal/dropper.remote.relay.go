@@ -31,7 +31,7 @@ func (rl *Relay) callAgent(ctx context.Context, method, agent, path string, q ur
 	if _, ok := rl.cfg.Relay.AgentByName(agent); !ok {
 		return nil, servePolicyError(ErrMsgUnknownTarget)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, agentURL(agent, path, q), nil)
+	req, err := http.NewRequestWithContext(ctx, method, agentURL(agent, path, q), nil) //nolint:gosec // the host is a configured agent and the transport only dials tunnels
 	if err != nil {
 		return nil, err
 	}
